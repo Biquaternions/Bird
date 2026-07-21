@@ -17,6 +17,7 @@ import it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
@@ -127,6 +128,15 @@ public class TickRegionScheduler {
 
     public int getTotalThreadCount() {
         return this.scheduler.getAliveThreads().length;
+    }
+
+    private static void setTickingWorld(final @Nullable ServerLevel world) {
+        final Thread currentThread = Thread.currentThread();
+        if (!(currentThread instanceof TickThreadRunner tickThreadRunner)) {
+            throw new IllegalStateException("Must be tick thread runner");
+        }
+
+        // TODO: Complete set ticking world logic
     }
 
     private void uncaughtException(final Thread thread, final Throwable throwable) {
