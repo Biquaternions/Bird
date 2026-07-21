@@ -13,8 +13,10 @@ import ca.spottedleaf.moonrise.common.util.MoonriseConstants;
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.threadedregions.TickRegions;
+import it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import org.jspecify.annotations.NullMarked;
 import org.slf4j.Logger;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
@@ -24,6 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
+@NullMarked
 public class TickRegionScheduler {
 
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -88,8 +91,46 @@ public class TickRegionScheduler {
         }
     }
 
-    private void uncaughtException(final Thread thread, final Throwable thr) {
-        LOGGER.error("Uncaught exception in tick thread \"" + thread.getName() + "\"", thr);
+    public void start() {
+        if (this.scheduler instanceof EDFSchedulerThreadPool edfSchedulerThreadPool) {
+            edfSchedulerThreadPool.start();
+        }
+    }
+
+    public void setThreads(final int threads) {
+        if (this.scheduler instanceof StealingScheduledThreadPool stealingScheduledThreadPool) {
+            final Int2IntLinkedOpenHashMap threadAllocation;
+            final long stealThresholdNS = TimeUnit.MILLISECONDS.toNanos(3L);
+            final long taskTimeSliceNS = TimeUnit.MILLISECONDS.toNanos(2L);
+
+            if (!MoonriseConstants.NUMA_ENABLE) {
+                threadAllocation = new Int2IntLinkedOpenHashMap();
+                threadAllocation.put(0, threads);
+
+                LOGGER.info("Bird is using {} tick threads", threads);
+            } else {
+                final int nodes = stealingScheduledThreadPool.getNuma().getTotalNumaNodes();
+
+                final int threadsPerNode = Math.max(1, threads / nodes);
+
+                threadAllocation = new Int2IntLinkedOpenHashMap(nodes);
+                for (int i = 0; i < nodes; ++i) {
+                    threadAllocation.put(i, threadsPerNode);
+                }
+
+                LOGGER.info("Bird is using {} tick threads per NUMA node, with {} NUMA nodes detected", threadsPerNode, nodes);
+            }
+
+            stealingScheduledThreadPool.setThreadAllocation(threadAllocation, stealThresholdNS, taskTimeSliceNS);
+        }
+    }
+
+    public int getTotalThreadCount() {
+        return this.scheduler.getAliveThreads().length;
+    }
+
+    private void uncaughtException(final Thread thread, final Throwable throwable) {
+        LOGGER.error("Uncaught exception in tick thread \"{}\"", thread.getName(), throwable);
 
         // prevent further ticks from occurring
         // we CANNOT sync, because WE ARE ON A SCHEDULER THREAD
