@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 10:10:46 -0500
+Subject: [PATCH] Use Regionized Server Startup
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 43075e013a34019c42cd0510ddbe36030cb47058..028d84ec8638bdf932dd8063c583719de8c9ed38 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1275,6 +1275,18 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             this.status = this.buildServerStatus();
+ 
+             this.server.spark.enableBeforePlugins(); // Paper - spark
++            // Bird start - World threading
++            if (true) {
++                me.biquaternions.bird.threadedregions.RegionizedServer.getInstance().init();
++                final long actualDoneTimeMs = System.currentTimeMillis() - org.bukkit.craftbukkit.Main.BOOT_TIME.toEpochMilli(); // Paper - Improve startup message
++                LOGGER.info("Done ({})! For help, type \"help\"", String.format(java.util.Locale.ROOT, "%.3fs", actualDoneTimeMs / 1000.00D)); // Paper - Improve startup message
++                for (;;) {
++                    try {
++                        Thread.sleep(Long.MAX_VALUE);
++                    } catch (final InterruptedException ex) {}
++                }
++            }
++            // Bird end - World threading
+             // Spigot start
+             // Paper start
+             LOGGER.info("Running delayed init tasks");
