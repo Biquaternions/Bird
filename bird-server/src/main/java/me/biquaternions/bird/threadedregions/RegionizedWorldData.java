@@ -23,4 +23,13 @@ public class RegionizedWorldData {
     public void tickConnections() {
     }
 
+    public int getEntityCount() {
+    }
+
+    public int getPlayerCount() {
+    }
+
+    public int getChunkCount() {
+    }
+
 }

@@ -1,11 +1,69 @@
 package me.biquaternions.bird.threadedregions;
 
+import ca.spottedleaf.common.util.TimeUtil;
+import ca.spottedleaf.concurrentutil.executor.queue.PrioritisedTaskQueue;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 public final class TickWorlds {
+
+    public static final class RegionStats {
+
+        private final AtomicInteger entityCount = new AtomicInteger();
+        private final AtomicInteger playerCount = new AtomicInteger();
+        private final AtomicInteger chunkCount = new AtomicInteger();
+
+        public int getEntityCount() {
+            return this.entityCount.get();
+        }
+
+        public int getPlayerCount() {
+            return this.playerCount.get();
+        }
+
+        public int getChunkCount() {
+            return this.chunkCount.get();
+        }
+
+        void updateFrom(final RegionizedWorldData data) {
+            this.entityCount.setRelease(data == null ? 0 : data.getEntityCount());
+            this.playerCount.setRelease(data == null ? 0 : data.getPlayerCount());
+            this.chunkCount.setRelease(data == null ? 0 : data.getChunkCount());
+        }
+
+    }
+
+    public static final class TickWorldData {
+
+        public final ServerLevel world;
+        private ConcreteWorldTickHandle tickHandle;
+
+        private final PrioritisedTaskQueue taskQueueData;
+        private final RegionStats regionStats;
+        private final AtomicBoolean hasPackets = new AtomicBoolean(false);
+
+        public TickWorldData(final ServerLevel world) {
+            this.world = world;
+            this.tickHandle = new ConcreteWorldTickHandle(world, TimeUtil.DEADLINE_NOT_SET);
+            this.taskQueueData = new PrioritisedTaskQueue(); // FIXME: Probably will have to delete it
+            this.regionStats = new RegionStats();
+        }
+
+        public void setHasTasks() {
+            // TODO: Implement
+        }
+
+        public void setHasPackets() {
+            if (!this.hasPackets.get() && !this.hasPackets.compareAndExchange(false, true)) {
+                this.setHasTasks();
+            }
+        }
+
+    }
 
     public static final class ConcreteWorldTickHandle extends TickRegionScheduler.WorldScheduleHandle {
 
