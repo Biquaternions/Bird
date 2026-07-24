@@ -150,6 +150,17 @@ public class TickRegionScheduler {
     }
 
     /**
+     * Returns the current ticking region, or {@code null} if there is no ticking region.
+     * If this thread is not a TickThread, then returns {@code null}.
+     */
+    public static @Nullable ServerLevel getCurrentWorld() {
+        if (!(Thread.currentThread() instanceof TickThreadRunner tickThreadRunner)) {
+            return WorldShutdownThread.getWorld();
+        }
+        return tickThreadRunner.currentTickingWorld;
+    }
+
+    /**
      * Returns the current ticking region's world regionised data, or {@code null} if there is no ticking region.
      * If this thread is not a TickThread, then returns {@code null}.
      */
@@ -161,6 +172,8 @@ public class TickRegionScheduler {
     // By using our own thread object, we can use a field for the current region rather than a ThreadLocal.
     // This is much faster than a thread local, since the thread local has to use a map lookup.
     private static final class TickThreadRunner extends TickThread {
+
+        private ServerLevel currentTickingWorld;
 
         public TickThreadRunner(final ThreadGroup group, final Runnable run, final String name) {
             super(group, run, name);

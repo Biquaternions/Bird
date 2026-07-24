@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 18:48:47 -0500
+Subject: [PATCH] World Thread Checks
+
+
+diff --git a/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java b/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java
+index 69cdd304d255d52c9b7dc9b6a33ffdb630b79abe..022c77f75115e8f2902ae5c1b357389f7bd31cf1 100644
+--- a/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java
++++ b/src/main/java/ca/spottedleaf/moonrise/common/util/TickThread.java
+@@ -93,6 +93,15 @@ public class TickThread extends Thread {
+         }
+     }
+ 
++    // Bird start - Thread checks
++    public static void ensureTickThread(final net.minecraft.server.level.ServerLevel world, final String reason) {
++        if (!TickThread.isTickThreadFor(world)) {
++            LOGGER.error("Thread " + Thread.currentThread().getName() + " failed main thread check: " + reason + " @ world " + world.getWorld().getName(), new Throwable());
++            throw new IllegalStateException(reason);
++        }
++    }
++    // Bird end - Thread checks
++
+     public final int id; /* We don't override getId as the spec requires that it be unique (with respect to all other threads) */
+ 
+     private static final AtomicInteger ID_GENERATOR = new AtomicInteger();
+@@ -123,50 +132,61 @@ public class TickThread extends Thread {
+     }
+ 
+     public static boolean isShutdownThread() {
+-        return false;
++        return Thread.currentThread() instanceof me.biquaternions.bird.threadedregions.WorldShutdownThread; // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final BlockPos pos) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final BlockPos pos, final int blockRadius) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final ChunkPos pos) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final Vec3 pos) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final int chunkX, final int chunkZ) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final AABB aabb) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final double blockX, final double blockZ) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final Vec3 position, final Vec3 deltaMovement, final int buffer) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final int fromChunkX, final int fromChunkZ, final int toChunkX, final int toChunkZ) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Level world, final int chunkX, final int chunkZ, final int radius) {
+-        return isTickThread();
++        return isTickThreadFor(world); // Bird - Thread checks
+     }
+ 
+     public static boolean isTickThreadFor(final Entity entity) {
+-        return isTickThread();
++        return isTickThreadFor(entity.level()); // Bird - Thread checks
+     }
++
++    // Bird start - Thread checks
++    public static boolean isTickThreadFor(final Level world) {
++        final net.minecraft.server.level.ServerLevel tickingWorld = me.biquaternions.bird.threadedregions.TickRegionScheduler.getCurrentWorld();
++        if (tickingWorld == null) {
++            return isShutdownThread();
++        }
++        return world == tickingWorld;
++    }
++    // Bird end - Thread checks
++
+ }
