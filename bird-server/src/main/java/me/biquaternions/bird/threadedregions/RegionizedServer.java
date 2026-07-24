@@ -48,5 +48,11 @@ public final class RegionizedServer {
         // TODO: Schedule worlds to tick
     }
 
+    /**
+     * Returns the current tick of the region ticking.
+     * @throws IllegalStateException If there is no current region.
+     */
+    public static long getCurrentTick() throws IllegalStateException {
+    }
 
 }

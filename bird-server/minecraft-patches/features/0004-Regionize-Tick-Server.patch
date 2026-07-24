@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 15:41:44 -0500
+Subject: [PATCH] Regionize Tick Server
+
+
+diff --git a/net/minecraft/gametest/framework/GameTestServer.java b/net/minecraft/gametest/framework/GameTestServer.java
+index 90fa64310ec08604420d755bbdf7dc5a0191680a..88b4f3f5352620c0114d576dde7c3485a3987f1e 100644
+--- a/net/minecraft/gametest/framework/GameTestServer.java
++++ b/net/minecraft/gametest/framework/GameTestServer.java
+@@ -252,8 +252,11 @@ public class GameTestServer extends MinecraftServer {
+     }
+ 
+     @Override
+-    protected void tickServer(final BooleanSupplier haveTime) {
+-        super.tickServer(haveTime);
++    // Bird start - World Threading
++    protected void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer, final ServerLevel world) {
++        if (true) throw new UnsupportedOperationException();
++        super.tickServer(startTime, scheduledEnd, targetBuffer, world);
++        // Bird end - World Threading
+         ServerLevel level = this.overworld();
+         if (!this.haveTestsStarted()) {
+             this.startTests(level);
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 46f79da54e327680a844ce33e48dc89f5eec31d6..295049b2deae66d62c1b83dc31aa2da3e902102e 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1589,12 +1589,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         return false;
+     }
+ 
+-    protected void tickServer(final BooleanSupplier haveTime) {
++    protected void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer, final ServerLevel world) { // Bird - World Threading
+         org.spigotmc.WatchdogThread.tick(); // Spigot
+-        long nano = Util.getNanos();
++        long nano = startTime; // Folia - region threading
+         int emptyTickThreshold = this.pauseWhenEmptySeconds() * 20;
+         this.removeDisabledPluginsBlockingSleep(); // Paper - API to allow/disallow tick sleeping
+-        if (emptyTickThreshold > 0) {
++        if (false && emptyTickThreshold > 0) { // Folia - region threading - this is complicated to implement, and even if done correctly is messy
+             if (this.playerList.getPlayerCount() == 0 && !this.tickRateManager.isSprinting() && this.pluginsBlockingSleep.isEmpty()) { // Paper - API to allow/disallow tick sleeping
+                 this.emptyTicks++;
+             } else {
+@@ -1626,33 +1626,51 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             }
+         }
+ 
++        // Folia start - region threading
++        // world.getCurrentWorldData().updateTickData();
++        BooleanSupplier haveTime = () -> {
++            return scheduledEnd - System.nanoTime() > targetBuffer;
++        };
++        // Folia end - region threading
++
+         this.server.spark.tickStart(); // Paper - spark
+-        new com.destroystokyo.paper.event.server.ServerTickStartEvent(this.tickCount+1).callEvent(); // Paper - Server Tick Events
+-        this.tickCount++;
+-        this.tickRateManager.tick();
+-        this.tickChildren(haveTime);
+-        if (nano - this.lastServerStatus >= STATUS_EXPIRE_TIME_NANOS) {
++        new com.destroystokyo.paper.event.server.ServerTickStartEvent(this.tickCount+1).callEvent(); // Paper - Server Tick Events // FIXME: Use world tick
++        if (world != null) {
++            for (ServerPlayer player : new java.util.ArrayList<>(world.bird$regionizedWorldData.getLocalPlayers())) {
++                PacketProcessor packetProcessor = ((org.bukkit.craftbukkit.entity.CraftPlayer)player.getBukkitEntity()).packetProcessor;
++                while (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(player) && packetProcessor.executeSinglePacket());
++            }
++            for (io.papermc.paper.threadedregions.EntityScheduler scheduler : world.bird$regionizedWorldData.entitySchedulerTickList.getAllSchedulers()) {
++                net.minecraft.world.entity.Entity handle = scheduler.entity.getHandleRaw();
++                if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(handle) || scheduler.isRetired()) {
++                    continue;
++                }
++
++                scheduler.executeTick();
++            }
++        }
++        this.tickChildren(haveTime, world); // Bird - World Threading
++        if (false && nano - this.lastServerStatus >= STATUS_EXPIRE_TIME_NANOS) {
+             this.lastServerStatus = nano;
+             this.status = this.buildServerStatus();
+         }
+ 
+-        this.ticksUntilAutosave--;
+         // Paper start - Incremental chunk and player saving
+         int playerSaveInterval = io.papermc.paper.configuration.GlobalConfiguration.get().playerAutoSave.rate;
+         if (playerSaveInterval < 0) {
+             playerSaveInterval = this.autosavePeriod;
+         }
+         Profiler.get().push("save");
+-        final boolean fullSave = this.autosavePeriod > 0 && this.tickCount % this.autosavePeriod == 0;
++        final boolean fullSave = this.autosavePeriod > 0 && me.biquaternions.bird.threadedregions.RegionizedServer.getCurrentTick() % this.autosavePeriod == 0; // Bird - World Threading
+         try {
+             this.isSaving = true;
+             if (playerSaveInterval > 0) {
+                 this.playerList.saveAll(playerSaveInterval);
+             }
+-            if (fullSave) {
++            if (world == null && fullSave) { // Folia - region threading - don't auto save level data
+                 this.saveGlobalData(false);
+             }
+-            for (final ServerLevel level : this.getAllLevels()) {
++            for (final ServerLevel level : Arrays.asList(world)) { // Bird - World Threading
+                 if (level.paperConfig().chunks.autoSaveInterval.value() > 0) {
+                     level.saveIncrementally(fullSave);
+                 }
+@@ -1664,22 +1682,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         // Paper end - Incremental chunk and player saving
+ 
+         ProfilerFiller profiler = Profiler.get();
+-        this.server.spark.executeMainThreadTasks(); // Paper - spark
++        // this.server.spark.executeMainThreadTasks(); // Paper - spark
+         // Paper start - Server Tick Events
+         long endTime = System.nanoTime();
+-        long remaining = this.nextTickTimeNanos - endTime;
+-        new com.destroystokyo.paper.event.server.ServerTickEndEvent(this.tickCount, ((double)(endTime - this.currentTickStart) / 1000000D), remaining).callEvent();
++        long remaining = scheduledEnd - endTime; // Folia - region ticking
++        new com.destroystokyo.paper.event.server.ServerTickEndEvent((int)me.biquaternions.bird.threadedregions.RegionizedServer.getCurrentTick(), ((double)(endTime - startTime) / 1000000D), remaining).callEvent(); // Folia - region ticking
+         // Paper end - Server Tick Events
+-        this.server.spark.tickEnd(((double)(endTime - this.currentTickStart) / 1000000D)); // Paper - spark
+-        profiler.push("tallying");
+-        long tickTime = Util.getNanos() - nano;
+-        int tickIndex = this.tickCount % 100;
+-        this.aggregatedTickTimesNanos = this.aggregatedTickTimesNanos - this.tickTimesNanos[tickIndex];
+-        this.aggregatedTickTimesNanos += tickTime;
+-        this.tickTimesNanos[tickIndex] = tickTime;
+-        this.smoothedTickTimeMillis = this.smoothedTickTimeMillis * 0.8F + (float)tickTime / (float)TimeUtil.NANOSECONDS_PER_MILLISECOND * 0.19999999F;
+-        this.logTickMethodTime(nano);
+-        profiler.pop();
++        this.server.spark.tickEnd(((double)(endTime - startTime) / 1000000D)); // Paper - spark // Folia - region threading
+     }
+ 
+     protected void processPacketsAndTick(final boolean sprinting) {
+@@ -1688,7 +1697,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         this.tickFrame.start();
+         // Paper - improve tick loop - moved into runAllTasksAtTickStart
+         this.runAllTasksAtTickStart(); // Paper - improve tick loop
+-        this.tickServer(sprinting ? () -> false : this::haveTime);
++        if (true) throw new UnsupportedOperationException(); // Folia - region threading
+         // Paper start - rewrite chunk system
+         final Throwable crash = this.chunkSystemCrash;
+         if (crash != null) {
+diff --git a/net/minecraft/server/dedicated/DedicatedServer.java b/net/minecraft/server/dedicated/DedicatedServer.java
+index 2183d51d6694aa4a8bb381c1baa98b1044c1faf7..69e05cb63698903c9f717c07e29f128eff1850a7 100644
+--- a/net/minecraft/server/dedicated/DedicatedServer.java
++++ b/net/minecraft/server/dedicated/DedicatedServer.java
+@@ -400,8 +400,10 @@ public class DedicatedServer extends MinecraftServer implements ServerInterface
+     }
+ 
+     @Override
+-    protected void tickServer(final BooleanSupplier haveTime) {
+-        super.tickServer(haveTime);
++    // Bird start - World Threading
++    protected void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer, final ServerLevel world) {
++        super.tickServer(startTime, scheduledEnd, targetBuffer, world);
++        // Bird end - World Threading
+         if (this.jsonRpcServer != null) {
+             this.jsonRpcServer.tick();
+         }
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 02bd74f2ed7f34233e3543c8e70ae754adb8aa25..2e39c9ed67476e666f7a0c5b888f25ab25231f6e 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -607,6 +607,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+     }
+     // Paper end - chunk tick iteration
+ 
++    public final me.biquaternions.bird.threadedregions.RegionizedWorldData bird$regionizedWorldData = new me.biquaternions.bird.threadedregions.RegionizedWorldData(this); // Bird - World Threading
+     public ServerLevel(
+         final MinecraftServer server,
+         final Executor executor,
