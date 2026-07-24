@@ -149,6 +149,13 @@ public class TickRegionScheduler {
         MinecraftServer.getServer().stopServer();
     }
 
+    /**
+     * Returns the current ticking region's world regionised data, or {@code null} if there is no ticking region.
+     * If this thread is not a TickThread, then returns {@code null}.
+     */
+    public static RegionizedWorldData getCurrentRegionizedWorldData() {
+    }
+
 
 
     // By using our own thread object, we can use a field for the current region rather than a ThreadLocal.

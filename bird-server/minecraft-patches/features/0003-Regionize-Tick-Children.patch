@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 14:32:23 -0500
+Subject: [PATCH] Regionize Tick Children
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 30287c6de1e2f21a899c758623a9014e889fd1f1..46f79da54e327680a844ce33e48dc89f5eec31d6 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1774,27 +1774,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+     public final io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList entitySchedulerTickList = new io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList(); // Paper - optimise Folia entity scheduler
+ 
+-    protected void tickChildren(final BooleanSupplier haveTime) {
++    protected void tickChildren(final BooleanSupplier haveTime, final ServerLevel world) {
++        me.biquaternions.bird.threadedregions.RegionizedWorldData worldData = me.biquaternions.bird.threadedregions.TickRegionScheduler.getCurrentRegionizedWorldData();
+         ProfilerFiller profiler = Profiler.get();
+-        this.getPlayerList().getPlayers().forEach(playerx -> playerx.connection.suspendFlushing());
+-        this.server.getScheduler().mainThreadHeartbeat(); // CraftBukkit
+-        // Paper start - optimise Folia entity scheduler
+-        ((io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler)org.bukkit.Bukkit.getGlobalRegionScheduler()).tick();
+-        for (io.papermc.paper.threadedregions.EntityScheduler scheduler : this.entitySchedulerTickList.getAllSchedulers()) {
+-            if (scheduler.isRetired()) {
+-                continue;
+-            }
+-
+-            scheduler.executeTick();
+-        }
+-        // Paper end - optimise Folia entity scheduler
+-        // Paper end - Folia scheduler API
+-        io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.ADVENTURE_CLICK_MANAGER.handleQueue(this.tickCount); // Paper
+-        io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.DIALOG_CLICK_MANAGER.handleQueue(this.tickCount); // Paper
+         profiler.push("commandFunctions");
+-        this.getFunctions().tick();
++        //this.getFunctions().tick(); // Folia - region threading - TODO Purge functions
+         profiler.pop();
+-        if (this.tickRateManager.runsNormally()) {
++        if (false && this.tickRateManager.runsNormally()) { // Folia - Move to global tick
+             profiler.push("clocks");
+             // Paper start - per-world time
+             if (io.papermc.paper.configuration.GlobalConfiguration.get().time.affectsAllWorlds) {
+@@ -1808,7 +1794,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             profiler.pop();
+         }
+ 
+-        if (this.tickCount % 20 == 0) {
++        if (true || this.tickCount % 20 == 0) { // Folia - region threading
+             profiler.push("timeSync");
+             this.forceGameTimeSynchronization();
+             profiler.pop();
+@@ -1816,6 +1802,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+         // CraftBukkit start
+         // Run tasks that are waiting on processing
++        if (false) // Folia - region threading
+         while (!this.processQueue.isEmpty()) {
+             this.processQueue.remove().run();
+         }
+@@ -1823,6 +1810,22 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+         profiler.push("levels");
+         this.updateEffectiveRespawnData();
+ 
++        // Bird start - World Threading
++        if (true) {
++            profiler.push(() -> world + " " + world.dimension().identifier());
++            profiler.push("tick");
++            try {
++                world.tick(haveTime);
++            } catch (Throwable t) {
++                CrashReport report = CrashReport.forThrowable(t, "Exception ticking world");
++                world.fillReportDetails(report);
++                throw new ReportedException(report);
++            }
++            profiler.pop();
++            profiler.pop();
++            world.explosionDensityCache.clear(); // Paper - Optimize explosions
++
++        } else { // Bird end - World Threading
+         this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
+         for (ServerLevel level : this.getAllLevels()) {
+             level.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
+@@ -1845,11 +1848,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             level.explosionDensityCache.clear(); // Paper - Optimize explosions
+         }
+         this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
++        } // Bird - World Threading
+ 
+         profiler.popPush("connection");
+-        this.tickConnection();
++        worldData.tickConnections(); // Bird - World Threading
+         profiler.popPush("players");
+-        this.playerList.tick();
++        //this.playerList.tick(); // Folia - region threading
+         profiler.popPush("debugSubscribers");
+         this.debugSubscribers.tick();
+         if (this.tickRateManager.runsNormally()) {
+@@ -1859,12 +1863,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+         profiler.popPush("server gui refresh");
+ 
++        if (false) // Folia - region threading - TODO WTF is this?
+         for (Runnable tickable : this.tickables) {
+             tickable.run();
+         }
+ 
+         profiler.popPush("send chunks");
+ 
++        if (false) // Folia - region threading
+         for (ServerPlayer player : this.playerList.getPlayers()) {
+             player.connection.chunkSender.sendNextChunks(player);
+             player.connection.resumeFlushing();
