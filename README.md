@@ -3,7 +3,7 @@
 <img src="assets/birds_arent_real_0.webp" alt="Bird" width="600">
 
 ## 🐦 Bird 🐦
-Fish is a [Paper](https://github.com/PaperMC/Paper)/[Pufferfish](https://github.com/pufferfish-gg/Pufferfish/) fork designed for **the memes**.
+Fish is a [Paper](https://github.com/PaperMC/Paper) fork designed for **the memes**.
 
 
 </div>
@@ -46,5 +46,4 @@ To install the `bird-api` and `bird` dependencies to your local Maven repo, run 
 # Credits:
 
 1. PaperMC Team.
-2. Pufferfish Host.
-3. Winds-Studio, for their auto release script.
+2. Winds-Studio, for their auto release script.
