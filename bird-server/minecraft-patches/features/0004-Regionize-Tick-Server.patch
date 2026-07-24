@@ -23,7 +23,7 @@ index 90fa64310ec08604420d755bbdf7dc5a0191680a..88b4f3f5352620c0114d576dde7c3485
          if (!this.haveTestsStarted()) {
              this.startTests(level);
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
-index 46f79da54e327680a844ce33e48dc89f5eec31d6..295049b2deae66d62c1b83dc31aa2da3e902102e 100644
+index 46f79da54e327680a844ce33e48dc89f5eec31d6..9f1ed34728f4d284d8a664ab8d7afaf604765151 100644
 --- a/net/minecraft/server/MinecraftServer.java
 +++ b/net/minecraft/server/MinecraftServer.java
 @@ -1589,12 +1589,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
@@ -31,7 +31,7 @@ index 46f79da54e327680a844ce33e48dc89f5eec31d6..295049b2deae66d62c1b83dc31aa2da3
      }
  
 -    protected void tickServer(final BooleanSupplier haveTime) {
-+    protected void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer, final ServerLevel world) { // Bird - World Threading
++    public void tickServer(final long startTime, final long scheduledEnd, final long targetBuffer, final ServerLevel world) { // Bird - World Threading
          org.spigotmc.WatchdogThread.tick(); // Spigot
 -        long nano = Util.getNanos();
 +        long nano = startTime; // Folia - region threading
