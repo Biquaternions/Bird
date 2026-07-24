@@ -9,30 +9,24 @@ plugins {
 val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
 
 paperweight {
-    upstreams.register("pufferfish") {
-        repo = github("SerlithNetwork", "Puffernot")
-        ref = providers.gradleProperty("pufferfishCommit")
+    upstreams.paper {
+        ref = providers.gradleProperty("paperCommit")
 
         patchFile {
-            path = "pufferfish-server/build.gradle.kts"
+            path = "paper-server/build.gradle.kts"
             outputFile = file("bird-server/build.gradle.kts")
             patchFile = file("bird-server/build.gradle.kts.patch")
         }
         patchFile {
-            path = "pufferfish-api/build.gradle.kts"
+            path = "paper-api/build.gradle.kts"
             outputFile = file("bird-api/build.gradle.kts")
             patchFile = file("bird-api/build.gradle.kts.patch")
         }
-        patchRepo("paperApi") {
+        patchDir("paperApi") {
             upstreamPath = "paper-api"
+            excludes = setOf("build.gradle.kts")
             patchesDir = file("bird-api/paper-patches")
             outputDir = file("paper-api")
-        }
-        patchDir("pufferfishApi") {
-            upstreamPath = "pufferfish-api"
-            excludes = setOf("build.gradle.kts", "build.gradle.kts.patch", "paper-patches")
-            patchesDir = file("bird-api/pufferfish-patches")
-            outputDir = file("pufferfish-api")
         }
     }
 }
