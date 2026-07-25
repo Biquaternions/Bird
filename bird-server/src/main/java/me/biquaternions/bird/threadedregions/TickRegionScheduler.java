@@ -14,8 +14,10 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import com.mojang.logging.LogUtils;
 import io.papermc.paper.threadedregions.TickRegions;
 import it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.ChunkPos;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -139,12 +141,53 @@ public class TickRegionScheduler {
         // TODO: Complete set ticking world logic
     }
 
+    private static void setTickTask(final @Nullable SchedulableTick task) {
+        final Thread currThread = Thread.currentThread();
+        if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
+            throw new IllegalStateException("Must be tick thread runner");
+        }
+        if (task != null && tickThreadRunner.currentTickingTask != null) {
+            throw new IllegalStateException("Trying to double set ticking task!");
+        }
+        if (task == null && tickThreadRunner.currentTickingTask == null) {
+            throw new IllegalStateException("Trying to double unset ticking task!");
+        }
+        tickThreadRunner.currentTickingTask = task;
+    }
+
+    /**
+     * Returns the current ticking task, or {@code null} if there is no ticking region.
+     * If this thread is not a TickThread, then returns {@code null}.
+     */
+    public static @Nullable SchedulableTick getCurrentTickingTask() {
+        final Thread currThread = Thread.currentThread();
+        if (!(currThread instanceof TickThreadRunner tickThreadRunner)) {
+            return null;
+        }
+        return tickThreadRunner.currentTickingTask;
+    }
+
     private void uncaughtException(final Thread thread, final Throwable throwable) {
         LOGGER.error("Uncaught exception in tick thread \"{}\"", thread.getName(), throwable);
 
         // prevent further ticks from occurring
         // we CANNOT sync, because WE ARE ON A SCHEDULER THREAD
         this.scheduler.halt();
+
+        MinecraftServer.getServer().stopServer();
+    }
+
+    private void regionFailed(final WorldScheduleHandle handle, final boolean executingTasks, final Throwable thr) {
+        // when a region fails, we need to shut down the server gracefully
+
+        // prevent further ticks from occurring
+        // we CANNOT sync, because WE ARE ON A SCHEDULER THREAD
+        this.scheduler.halt();
+
+        final ServerLevel world = handle.world;
+        final Identifier worldKey = world == null ? null : world.dimension().identifier();
+
+        LOGGER.error("World [{}] failed to {}:", worldKey, executingTasks ? "execute tasks" : "tick", thr);
 
         MinecraftServer.getServer().stopServer();
     }
@@ -174,6 +217,7 @@ public class TickRegionScheduler {
     private static final class TickThreadRunner extends TickThread {
 
         private ServerLevel currentTickingWorld;
+        private @Nullable SchedulableTick currentTickingTask;
 
         public TickThreadRunner(final ThreadGroup group, final Runnable run, final String name) {
             super(group, run, name);
@@ -190,13 +234,15 @@ public class TickRegionScheduler {
         protected final TickData tickTimes1m;
         protected final TickData tickTimes5m;
         protected final TickData tickTimes15m;
-        protected TickTime currentTickData;
+
+        protected @Nullable TickTime currentTickData;
+        protected @Nullable Thread currentTickingThread;
+
         protected long intermediateTaskTime = 0L;
         protected long intermediateTaskTimeCPU = 0L;
-        protected Thread currentTickingThread;
 
         // TODO: public final TickWorlds.TickWorldData region;
-        public final ServerLevel world;
+        public final @Nullable ServerLevel world;
         private final AtomicBoolean cancelled = new AtomicBoolean();
 
         protected final Schedule tickSchedule;
@@ -255,6 +301,96 @@ public class TickRegionScheduler {
 
         @Override
         public final boolean runTick() {
+            // Remember, we are supposed use setScheduledStart if we return true here, otherwise
+            // the scheduler will try to schedule for the same time.
+            if (this.cancelled.get()) {
+                return false;
+            }
+
+            final long cpuStart = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
+            final long tickStart = System.nanoTime();
+
+            // use max(), don't assume that tickStart >= scheduledStart
+            final long tickCount = Math.max(1L, this.tickSchedule.getPeriodsAhead(TIME_BETWEEN_TICKS, tickStart));
+
+            if (!this.tryMarkTicking()) {
+                if (!this.cancelled.get()) {
+                    throw new IllegalStateException("Scheduled region should be acquirable");
+                }
+                // region was killed
+                return false;
+            }
+            if (this.cancelled.get()) {
+                this.markNotTicking();
+                // region should be killed
+                return false;
+            }
+
+            TickRegionScheduler.setTickTask(this);
+            if (this.world != null) {
+                TickRegionScheduler.setTickingWorld(this.world);
+            }
+            this.incrementTickCount();
+            final long lastTickStart = this.lastTickStart;
+            this.lastTickStart = tickStart;
+
+            final long scheduledStart = this.getScheduledStart();
+            final long scheduledEnd = scheduledStart + TIME_BETWEEN_TICKS;
+
+            final long intermediateTaskTime;
+            final long intermediateTaskTimeCPU;
+
+            synchronized (this) {
+                intermediateTaskTime = this.intermediateTaskTime;
+                intermediateTaskTimeCPU = this.intermediateTaskTimeCPU;
+                this.intermediateTaskTime = 0L;
+                this.intermediateTaskTimeCPU = 0L;
+
+                this.currentTickData = new TickTime(
+                    lastTickStart, scheduledStart, tickStart, cpuStart,
+                    TimeUtil.DEADLINE_NOT_SET, TimeUtil.DEADLINE_NOT_SET,
+                    intermediateTaskTime, intermediateTaskTimeCPU,
+                    MEASURE_CPU_TIME
+                );
+                this.currentTickingThread = Thread.currentThread();
+            }
+
+            final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - region threading
+            WATCHDOG_THREAD.addTick(runningTick); // Folia - region threading
+            try {
+                // next start isn't updated until the end of this tick
+                this.tickRegion(tickCount, tickStart, scheduledEnd);
+            } catch (final Throwable thr) {
+                this.scheduler.regionFailed(this, false, thr);
+                // regionFailed will schedule a shutdown, so we should avoid letting this region tick further
+                return false;
+            } finally {
+                WATCHDOG_THREAD.removeTick(runningTick); // Folia - region threading
+                final long tickEnd = System.nanoTime();
+                final long cpuEnd = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
+
+                // in order to ensure all regions get their chance at scheduling, we have to ensure that regions
+                // that exceed the max tick time are not always prioritised over everything else. Thus, we use the greatest
+                // of the current time and "ideal" next tick start.
+                this.tickSchedule.advanceBy(tickCount, TIME_BETWEEN_TICKS);
+                this.setScheduledStart(TimeUtil.getGreatestTime(tickEnd, this.tickSchedule.getDeadline(TIME_BETWEEN_TICKS)));
+
+                final TickTime time = new TickTime(
+                    lastTickStart, scheduledStart, tickStart, cpuStart, tickEnd, cpuEnd,
+                    intermediateTaskTime, intermediateTaskTimeCPU,
+                    MEASURE_CPU_TIME
+                );
+
+                this.addTickTime(time);
+                TickRegionScheduler.setTickTask(null);
+                if (this.world != null) {
+                    TickRegionScheduler.setTickingWorld(null);
+                }
+            }
+
+
+            // Only AFTER updating the tickStart
+            return this.markNotTicking() && !this.cancelled.get();
         }
 
         /**
