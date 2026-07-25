@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 23:30:34 -0500
+Subject: [PATCH] Regionized Network Handling
+
+
+diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
+index 01e5ff70c70dd7fab089d8965bd1c237fa239f45..774526e7739422ebccbbbc5041c07f018901d74e 100644
+--- a/net/minecraft/network/Connection.java
++++ b/net/minecraft/network/Connection.java
+@@ -133,6 +133,41 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         this.receiving = receiving;
+     }
+ 
++    // Folia start - region threading
++    private volatile boolean becomeActive;
++
++    public boolean becomeActive() {
++        return this.becomeActive;
++    }
++
++    private static record DisconnectReq(DisconnectionDetails details) {}
++
++    private final ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<DisconnectReq> disconnectReqs =
++        new ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<>();
++
++    /**
++     * Safely disconnects the connection while possibly on another thread. Note: This call will not block, even if on the
++     * same thread that could disconnect.
++     */
++    public final void disconnectSafely(DisconnectionDetails details) {
++        this.disconnectReqs.add(new DisconnectReq(details));
++        // We can't halt packet processing here because a plugin could cancel a kick request.
++    }
++
++    /**
++     * Safely disconnects the connection while possibly on another thread. Note: This call will not block, even if on the
++     * same thread that could disconnect.
++     */
++    public final void disconnectSafely(Component disconnectReason, io.papermc.paper.connection.DisconnectionReason cause) {
++        this.disconnectReqs.add(new DisconnectReq(new DisconnectionDetails(disconnectReason, java.util.Optional.empty(), java.util.Optional.empty(), java.util.Optional.empty(), java.util.Optional.ofNullable(cause))));
++        // We can't halt packet processing here because a plugin could cancel a kick request.
++    }
++
++    public final boolean isPlayerConnected() {
++        return this.packetListener instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl;
++    }
++    // Folia end - region threading
++
+     @Override
+     public void channelActive(final ChannelHandlerContext ctx) throws Exception {
+         super.channelActive(ctx);
+diff --git a/net/minecraft/network/PacketProcessor.java b/net/minecraft/network/PacketProcessor.java
+index 408cb996fc8ff77785da8919f19baff2cf4bd789..0c84984fc72ae949c09300306783db23e0ed6cc0 100644
+--- a/net/minecraft/network/PacketProcessor.java
++++ b/net/minecraft/network/PacketProcessor.java
+@@ -19,6 +19,12 @@ public class PacketProcessor implements AutoCloseable {
+         this.runningThread = runningThread;
+     }
+ 
++    // Folia start - region threading
++    public boolean hasPackets() {
++        return !this.packetsToBeHandled.isEmpty();
++    }
++    // Folia end - region threading
++
+     // Paper start - improve tick loop
+     public final boolean executeSinglePacket() {
+         if (this.closed) {
+@@ -39,9 +45,9 @@ public class PacketProcessor implements AutoCloseable {
+         return Thread.currentThread() == this.runningThread;
+     }
+ 
+-    public <T extends PacketListener> void scheduleIfPossible(final T listener, final Packet<T> packet) {
++    public <T extends PacketListener> boolean scheduleIfPossible(final T listener, final Packet<T> packet) { // Folia - region threading - return whether to notify
+         if (this.closed) {
+-            throw new io.papermc.paper.util.ServerStopRejectedExecutionException("Server already shutting down"); // Paper - do not prematurely disconnect players on stop
++            throw new io.papermc.paper.util.ServerStopRejectedExecutionException("Packet processor is shut down"); // Paper - do not prematurely disconnect players on stop // Folia - region threading - change exception message
+         }
+         // Paper start - improve tick loop
+         // wake up main thread inbetween ticks to process packets
+@@ -52,9 +58,10 @@ public class PacketProcessor implements AutoCloseable {
+             // only unpark if we are the first packet OR are at the head of the queue
+             // we unpark if we are at the head in case the main thread emptied the queue
+             // immediately before we added but after checking isEmpty
+-            java.util.concurrent.locks.LockSupport.unpark(this.runningThread);
++            return true; // Folia - region threading - return whether to notify
+         }
+         // Paper end - improve tick loop
++        return false; // Folia - region threading - return whether to notify
+     }
+ 
+     public void processQueuedPackets() {
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index f761e77d0b122af6fccdd11b98a0d47feeef1253..c37304b779eabae255e481398f50986ffeed2af8 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1750,6 +1750,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+ 
+     public abstract boolean isTickTimeLoggingEnabled();
+ 
++    // Folia start - region threading
++    public void rebuildServerStatus() {
++        this.status = this.buildServerStatus();
++    }
++    // Folia end - region threading
++
+     private ServerStatus buildServerStatus() {
+         ServerStatus.Players players = this.buildPlayerStatus();
+         return new ServerStatus(
