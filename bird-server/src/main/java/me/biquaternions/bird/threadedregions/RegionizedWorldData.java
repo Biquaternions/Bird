@@ -43,6 +43,11 @@ public class RegionizedWorldData {
     // this is copy on write to allow packet processing to iterate safely
     private final CopyOnWriteArrayList<ServerPlayer> localPlayers = new CopyOnWriteArrayList<>();
 
+    // Paper start - Optimize Hoppers
+    public boolean skipPullModeEventFire = false;
+    public boolean skipPushModeEventFire = false;
+    public boolean skipHopperEvents = false;
+    // Paper end - Optimize Hoppers
 
     public long lastMidTickExecute;
     public long lastMidTickExecuteFailure;
@@ -113,6 +118,10 @@ public class RegionizedWorldData {
 
     public int getChunkCount() {
         return this.world.moonrise$getLoadedChunks().size();
+    }
+
+    public void updateTickData() {
+        this.skipHopperEvents = this.world.paperConfig().hopper.disableMoveEvent || org.bukkit.event.inventory.InventoryMoveItemEvent.getHandlerList().getRegisteredListeners().length == 0; // Paper - Perf: Optimize Hoppers
     }
 
 }
