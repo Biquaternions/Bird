@@ -5,7 +5,7 @@ Subject: [PATCH] Regionize Tick Children
 
 
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
-index 30287c6de1e2f21a899c758623a9014e889fd1f1..46f79da54e327680a844ce33e48dc89f5eec31d6 100644
+index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac217091c8 100644
 --- a/net/minecraft/server/MinecraftServer.java
 +++ b/net/minecraft/server/MinecraftServer.java
 @@ -1774,27 +1774,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
@@ -57,12 +57,16 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..46f79da54e327680a844ce33e48dc89f
          while (!this.processQueue.isEmpty()) {
              this.processQueue.remove().run();
          }
-@@ -1823,6 +1810,22 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1823,6 +1810,26 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          profiler.push("levels");
          this.updateEffectiveRespawnData();
  
 +        // Bird start - World Threading
 +        if (true) {
++            world.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
++            world.hasEntityMoveEvent = io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - Add EntityMoveEvent
++            world.updateLagCompensationTick(); // Paper - lag compensation
++            // net.minecraft.world.level.block.entity.HopperBlockEntity.skipHopperEvents = level.paperConfig().hopper.disableMoveEvent || org.bukkit.event.inventory.InventoryMoveItemEvent.getHandlerList().getRegisteredListeners().length == 0; // Paper - Perf: Optimize Hoppers // FIXME: Make hopper events thread local or depend on the world data
 +            profiler.push(() -> world + " " + world.dimension().identifier());
 +            profiler.push("tick");
 +            try {
@@ -80,7 +84,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..46f79da54e327680a844ce33e48dc89f
          this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
          for (ServerLevel level : this.getAllLevels()) {
              level.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
-@@ -1845,11 +1848,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1845,11 +1852,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              level.explosionDensityCache.clear(); // Paper - Optimize explosions
          }
          this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
@@ -95,7 +99,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..46f79da54e327680a844ce33e48dc89f
          profiler.popPush("debugSubscribers");
          this.debugSubscribers.tick();
          if (this.tickRateManager.runsNormally()) {
-@@ -1859,12 +1863,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1859,12 +1867,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
  
          profiler.popPush("server gui refresh");
  
