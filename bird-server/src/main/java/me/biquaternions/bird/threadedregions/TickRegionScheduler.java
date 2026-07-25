@@ -137,8 +137,13 @@ public class TickRegionScheduler {
         if (!(currentThread instanceof TickThreadRunner tickThreadRunner)) {
             throw new IllegalStateException("Must be tick thread runner");
         }
-
-        // TODO: Complete set ticking world logic
+        if (world != null && tickThreadRunner.currentTickingWorld != null) {
+            throw new IllegalStateException("Trying to double set ticking region!");
+        }
+        if (world == null && tickThreadRunner.currentTickingWorld == null) {
+            throw new IllegalStateException("Trying to double unset ticking region!");
+        }
+        tickThreadRunner.currentTickingWorld = world;
     }
 
     private static void setTickTask(final @Nullable SchedulableTick task) {
@@ -216,7 +221,7 @@ public class TickRegionScheduler {
     // This is much faster than a thread local, since the thread local has to use a map lookup.
     private static final class TickThreadRunner extends TickThread {
 
-        private ServerLevel currentTickingWorld;
+        private @Nullable ServerLevel currentTickingWorld;
         private @Nullable SchedulableTick currentTickingTask;
 
         public TickThreadRunner(final ThreadGroup group, final Runnable run, final String name) {
@@ -249,7 +254,7 @@ public class TickRegionScheduler {
 
         private TickRegionScheduler scheduler;
 
-        public WorldScheduleHandle(final ServerLevel world, final long firstStart) {
+        public WorldScheduleHandle(final @Nullable ServerLevel world, final long firstStart) {
             this.currentTick = 0L;
             this.lastTickStart = TimeUtil.DEADLINE_NOT_SET;
             this.tickTimes5s = new TickData(TimeUnit.SECONDS.toNanos(5L));
@@ -459,7 +464,7 @@ public class TickRegionScheduler {
             }
         }
 
-        private TickTime adjustCurrentTickData(final long tickEnd) {
+        private @Nullable TickTime adjustCurrentTickData(final long tickEnd) {
             final TickTime currentTickData = this.currentTickData;
             if (currentTickData == null) {
                 return null;
