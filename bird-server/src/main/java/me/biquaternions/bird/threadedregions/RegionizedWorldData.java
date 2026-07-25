@@ -104,7 +104,7 @@ public class RegionizedWorldData {
     }
 
     public int getEntityCount() {
-        this.world.getAllEntities()
+        return this.world.getEntityCount();
     }
 
     public int getPlayerCount() {
@@ -112,6 +112,7 @@ public class RegionizedWorldData {
     }
 
     public int getChunkCount() {
+        return this.world.moonrise$getLoadedChunks().size();
     }
 
 }
