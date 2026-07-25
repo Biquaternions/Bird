@@ -297,6 +297,57 @@ public class TickRegionScheduler {
 
         @Override
         public final boolean runTasks(final BooleanSupplier canContinue) {
+            if (this.cancelled.get()) {
+                return false;
+            }
+
+            final long cpuStart = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
+            final long tickStart = System.nanoTime();
+
+            if (!this.tryMarkTicking()) {
+                if (!this.cancelled.get()) {
+                    throw new IllegalStateException("Scheduled region should be acquirable");
+                }
+                // region was killed
+                return false;
+            }
+
+            TickRegionScheduler.setTickTask(this);
+            if (this.world != null) {
+                TickRegionScheduler.setTickingWorld(this.world);
+            }
+
+            synchronized (this) {
+                this.currentTickingThread = Thread.currentThread();
+            }
+
+            final FoliaWatchdogThread.RunningTick runningTick = new FoliaWatchdogThread.RunningTick(tickStart, this, Thread.currentThread()); // Folia - watchdog
+            WATCHDOG_THREAD.addTick(runningTick); // Folia - watchdog
+            try {
+                this.runRegionTasks(() -> {
+                    return !WorldScheduleHandle.this.cancelled.get() && canContinue.getAsBoolean();
+                });
+            } catch (final Throwable thr) {
+                this.scheduler.regionFailed(this, true, thr);
+                // don't release region for another tick
+                return false;
+            } finally {
+                WATCHDOG_THREAD.removeTick(runningTick); // Folia - watchdog
+                final long tickEnd = System.nanoTime();
+                final long cpuEnd = MEASURE_CPU_TIME ? THREAD_MX_BEAN.getCurrentThreadCpuTime() : 0L;
+
+                synchronized (this) {
+                    this.intermediateTaskTime += (tickEnd - tickStart);
+                    this.intermediateTaskTimeCPU += (cpuEnd - cpuStart);
+                }
+
+                TickRegionScheduler.setTickTask(null);
+                if (this.world != null) {
+                    TickRegionScheduler.setTickingWorld(null);
+                }
+            }
+
+            return this.markNotTicking() && !this.cancelled.get();
         }
 
         @Override
