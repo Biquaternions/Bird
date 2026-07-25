@@ -5,9 +5,27 @@ Subject: [PATCH] Regionized Network Handling
 
 
 diff --git a/net/minecraft/network/Connection.java b/net/minecraft/network/Connection.java
-index 01e5ff70c70dd7fab089d8965bd1c237fa239f45..774526e7739422ebccbbbc5041c07f018901d74e 100644
+index 01e5ff70c70dd7fab089d8965bd1c237fa239f45..4ce2dd330b4f43a5dfeffa24c38ede4f650659f3 100644
 --- a/net/minecraft/network/Connection.java
 +++ b/net/minecraft/network/Connection.java
+@@ -65,7 +65,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private static final ProtocolInfo<ServerHandshakePacketListener> INITIAL_PROTOCOL = HandshakeProtocols.SERVERBOUND;
+     private final PacketFlow receiving;
+     private volatile boolean sendLoginDisconnect = true;
+-    private final Queue<WrappedConsumer> pendingActions = Queues.newConcurrentLinkedQueue(); // Paper - Optimize network
++    private final Queue<WrappedConsumer> pendingActions = new ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<>(); // Paper - Optimize network // Folia - region threading - connection fixes
+     public Channel channel;
+     public SocketAddress address;
+     // Spigot start
+@@ -76,7 +76,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private volatile @Nullable PacketListener disconnectListener;
+     private volatile @Nullable PacketListener packetListener;
+     private @Nullable DisconnectionDetails disconnectionDetails;
+-    private boolean disconnectionHandled;
++    private final java.util.concurrent.atomic.AtomicBoolean disconnectionHandled = new java.util.concurrent.atomic.AtomicBoolean(false); // Folia - region threading - may be called concurrently during configuration stage
+     private int receivedPackets;
+     private int sentPackets;
+     private float averageReceivedPackets;
 @@ -133,6 +133,41 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
          this.receiving = receiving;
      }
@@ -50,6 +68,282 @@ index 01e5ff70c70dd7fab089d8965bd1c237fa239f45..774526e7739422ebccbbbc5041c07f01
      @Override
      public void channelActive(final ChannelHandlerContext ctx) throws Exception {
          super.channelActive(ctx);
+@@ -142,6 +177,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         if (this.delayedDisconnect != null) {
+             this.disconnect(this.delayedDisconnect);
+         }
++        this.becomeActive = true; // Folia - region threading
+     }
+ 
+     @Override
+@@ -404,7 +440,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+         }
+ 
+         packet.onPacketDispatch(this.getPlayer());
+-        if (connected && (InnerUtil.canSendImmediate(this, packet)
++        if (false && connected && (InnerUtil.canSendImmediate(this, packet) // Folia - region threading - connection fixes
+             || (io.papermc.paper.util.MCUtil.isMainThread() && packet.isReady() && this.pendingActions.isEmpty()
+             && (packet.getExtraPackets() == null || packet.getExtraPackets().isEmpty())))) {
+             this.sendPacket(packet, listener, flush);
+@@ -433,11 +469,12 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+ 
+     public void runOnceConnected(final Consumer<Connection> action) {
+-        if (this.isConnected()) {
++        if (false && this.isConnected()) { // Folia - region threading - connection fixes
+             this.flushQueue();
+             action.accept(this);
+         } else {
+             this.pendingActions.add(new WrappedConsumer(action)); // Paper - Optimize network
++            this.flushQueue(); // Folia - region threading - connection fixes
+         }
+     }
+ 
+@@ -483,10 +520,11 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     }
+ 
+     public void flushChannel() {
+-        if (this.isConnected()) {
++        if (false && this.isConnected()) { // Folia - region threading - connection fixes
+             this.flush();
+         } else {
+             this.pendingActions.add(new WrappedConsumer(Connection::flush)); // Paper - Optimize network
++            this.flushQueue(); // Folia - region threading - connection fixes
+         }
+     }
+ 
+@@ -500,53 +538,61 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+ 
+     // Paper start - Optimize network: Rewrite this to be safer if ran off main thread
+     private boolean flushQueue() {
+-        if (!this.isConnected()) {
+-            return true;
+-        }
+-        if (io.papermc.paper.util.MCUtil.isMainThread()) {
+-            return this.processQueue();
+-        } else if (this.isPending) {
+-            // Should only happen during login/status stages
+-            synchronized (this.pendingActions) {
+-                return this.processQueue();
+-            }
+-        }
+-        return false;
++        return this.processQueue(); // Folia - region threading - connection fixes
++    }
++
++    // Folia start - region threading - connection fixes
++    // allow only one thread to be flushing the queue at once to ensure packets are written in the order they are sent
++    // into the queue
++    private final java.util.concurrent.atomic.AtomicBoolean flushingQueue = new java.util.concurrent.atomic.AtomicBoolean();
++
++    private static boolean canWrite(WrappedConsumer queued) {
++        return queued != null && (!(queued instanceof PacketSendAction packet) || packet.packet.isReady());
+     }
+ 
++    private boolean canWritePackets() {
++        return canWrite(this.pendingActions.peek());
++    }
++    // Folia end - region threading - connection fixes
++
+     private boolean processQueue() {
+-        if (this.pendingActions.isEmpty()) {
++        // Folia start - region threading - connection fixes
++        if (!this.isConnected()) {
+             return true;
+         }
+ 
+-        // If we are on main, we are safe here in that nothing else should be processing queue off main anymore
+-        // But if we are not on main due to login/status, the parent is synchronized on packetQueue
+-        final java.util.Iterator<WrappedConsumer> iterator = this.pendingActions.iterator();
+-        while (iterator.hasNext()) {
+-            final WrappedConsumer queued = iterator.next(); // poll -> peek
+-
+-            // Fix NPE (Spigot bug caused by handleDisconnection())
+-            if (queued == null) {
+-                return true;
+-            }
++        while (this.canWritePackets()) {
++            final boolean set = this.flushingQueue.getAndSet(true);
++            try {
++                if (set) {
++                    // we didn't acquire the lock, break
++                    return false;
++                }
+ 
+-            if (queued.isConsumed()) {
+-                continue;
+-            }
++                ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer> queue =
++                    (ca.spottedleaf.concurrentutil.collection.MultiThreadedQueue<WrappedConsumer>)this.pendingActions;
++                WrappedConsumer holder;
++                for (;;) {
++                    // synchronise so that queue clears appear atomic
++                    synchronized (queue) {
++                        holder = queue.pollIf(Connection::canWrite);
++                    }
++                    if (holder == null) {
++                        break;
++                    }
+ 
+-            if (queued instanceof PacketSendAction packetSendAction) {
+-                final Packet<?> packet = packetSendAction.packet;
+-                if (!packet.isReady()) {
+-                    return false;
++                    holder.accept(this);
+                 }
+-            }
+ 
+-            iterator.remove();
+-            if (queued.tryMarkConsumed()) {
+-                queued.accept(this);
++            } finally {
++                if (!set) {
++                    this.flushingQueue.set(false);
++                }
+             }
+         }
++
+         return true;
++        // Folia end - region threading - connection fixes
+     }
+     // Paper end - Optimize network
+ 
+@@ -555,17 +601,43 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     private static int currTick; // Paper - Buffer joins to world
+     public void tick() {
+         this.flushQueue();
+-        // Paper start - Buffer joins to world
+-        if (Connection.currTick != net.minecraft.server.MinecraftServer.currentTick) {
+-            Connection.currTick = net.minecraft.server.MinecraftServer.currentTick;
+-            Connection.joinAttemptsThisTick = 0;
++        // Folia start - this is broken
++//        // Paper start - Buffer joins to world
++//        if (Connection.currTick != net.minecraft.server.MinecraftServer.currentTick) {
++//            Connection.currTick = net.minecraft.server.MinecraftServer.currentTick;
++//            Connection.joinAttemptsThisTick = 0;
++//        }
++//        // Paper end - Buffer joins to world
++        // Folia end - this is broken
++        // Folia start - region threading
++        // handle disconnect requests, but only after flushQueue()
++        DisconnectReq disconnectReq;
++        while ((disconnectReq = this.disconnectReqs.poll()) != null) {
++            PacketListener packetlistener = this.packetListener;
++
++            if (packetlistener instanceof net.minecraft.server.network.ServerLoginPacketListenerImpl loginPacketListener) {
++                loginPacketListener.disconnect(disconnectReq.details.reason());
++                // this doesn't fail, so abort any further attempts
++                return;
++            } else if (packetlistener instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl commonPacketListener) {
++                commonPacketListener.disconnect(disconnectReq.details);
++                // may be cancelled by a plugin, if not cancelled then any further calls do nothing
++                continue;
++            } else {
++                this.disconnect(disconnectReq.details);
++                this.setReadOnly();
++                return;
++            }
+         }
+-        // Paper end - Buffer joins to world
++        if (!this.isConnected()) {
++            // disconnected from above
++            this.handleDisconnection();
++            return;
++        }
++        // Folia end - region threading
+         if (this.packetListener instanceof TickablePacketListener tickable) {
+             // Paper start - Buffer joins to world
+-            if (!(this.packetListener instanceof net.minecraft.server.network.ServerLoginPacketListenerImpl loginPacketListener)
+-                || loginPacketListener.state != net.minecraft.server.network.ServerLoginPacketListenerImpl.State.VERIFYING
+-                || Connection.joinAttemptsThisTick++ < MAX_PER_TICK) {
++            if (true) { // Folia - region threading
+             // Paper start - detailed watchdog information
+             net.minecraft.network.PacketProcessor.packetProcessing.push(this.packetListener);
+             try {
+@@ -576,7 +648,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             } // Paper end - Buffer joins to world
+         }
+ 
+-        if (!this.isConnected() && !this.disconnectionHandled) {
++        if (!this.isConnected()) {// Folia - region threading - it's fine to call if it is already handled, as it no longer logs
+             this.handleDisconnection();
+         }
+ 
+@@ -627,6 +699,7 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+             this.channel.close().awaitUninterruptibly();
+             this.disconnectionDetails = details;
+         }
++        this.becomeActive = true; // Folia - region threading
+     }
+ 
+     public boolean isMemoryConnection() {
+@@ -822,10 +895,10 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+ 
+     public void handleDisconnection() {
+         if (this.channel != null && !this.channel.isOpen()) {
+-            if (this.disconnectionHandled) {
++            if (!this.disconnectionHandled.compareAndSet(false, true)) { // Folia - region threading - may be called concurrently during configuration stage
+                 // LOGGER.warn("handleDisconnection() called twice"); // Paper - Don't log useless message
+             } else {
+-                this.disconnectionHandled = true;
++                //this.disconnectionHandled = true; // Folia - region threading - may be called concurrently during configuration stage - set above
+                 PacketListener packetListener = this.getPacketListener();
+                 PacketListener disconnectListener = packetListener != null ? packetListener : this.disconnectListener;
+                 if (disconnectListener != null) {
+@@ -854,6 +927,21 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+                     }
+                 }
+                 // Paper end - Add PlayerConnectionCloseEvent
++                // Folia start - region threading
++                if (packetListener instanceof net.minecraft.server.network.ServerCommonPacketListenerImpl commonPacketListener) {
++                    net.minecraft.server.MinecraftServer.getServer().getPlayerList().removeConnection(
++                            commonPacketListener.getOwner().name(),
++                            commonPacketListener.getOwner().id(), this
++                    );
++                } else if (packetListener instanceof net.minecraft.server.network.ServerLoginPacketListenerImpl loginPacketListener) {
++                    if (loginPacketListener.state.ordinal() >= net.minecraft.server.network.ServerLoginPacketListenerImpl.State.VERIFYING.ordinal()) {
++                        net.minecraft.server.MinecraftServer.getServer().getPlayerList().removeConnection(
++                                loginPacketListener.authenticatedProfile.name(),
++                                loginPacketListener.authenticatedProfile.id(), this
++                        );
++                    }
++                }
++                // Folia end - region threading
+             }
+         }
+     }
+@@ -881,15 +969,25 @@ public class Connection extends SimpleChannelInboundHandler<Packet<?>> {
+     // Paper start - Optimize network
+     public void clearPacketQueue() {
+         final net.minecraft.server.level.ServerPlayer player = getPlayer();
+-        for (final Consumer<Connection> queuedAction : this.pendingActions) {
+-            if (queuedAction instanceof PacketSendAction packetSendAction) {
+-                final Packet<?> packet = packetSendAction.packet;
+-                if (packet.hasFinishListener()) {
+-                    packet.onPacketDispatchFinish(player, null);
++        // Folia start - region threading - connection fixes
++        java.util.List<Connection.PacketSendAction> queuedPackets = new java.util.ArrayList<>();
++        // synchronise so that flushQueue does not poll values while the queue is being cleared
++        synchronized (this.pendingActions) {
++            Connection.WrappedConsumer consumer;
++            while ((consumer = this.pendingActions.poll()) != null) {
++                if (consumer instanceof Connection.PacketSendAction packetHolder) {
++                    queuedPackets.add(packetHolder);
+                 }
+             }
+         }
+-        this.pendingActions.clear();
++
++        for (Connection.PacketSendAction queuedPacket : queuedPackets) {
++            Packet<?> packet = queuedPacket.packet;
++            if (packet.hasFinishListener()) {
++                packet.onPacketDispatchFinish(player, null);
++            }
++        }
++        // Folia end - region threading - connection fixes
+     }
+ 
+     private static final class InnerUtil { // Attempt to hide these methods from ProtocolLib, so it doesn't accidently pick them up.
 diff --git a/net/minecraft/network/PacketProcessor.java b/net/minecraft/network/PacketProcessor.java
 index 408cb996fc8ff77785da8919f19baff2cf4bd789..0c84984fc72ae949c09300306783db23e0ed6cc0 100644
 --- a/net/minecraft/network/PacketProcessor.java
@@ -108,3 +402,518 @@ index f761e77d0b122af6fccdd11b98a0d47feeef1253..c37304b779eabae255e481398f50986f
      private ServerStatus buildServerStatus() {
          ServerStatus.Players players = this.buildPlayerStatus();
          return new ServerStatus(
+diff --git a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+index 5dbb2849f32ac3418f8fdf76c04022d7e9dc165b..bf418c7d2fd157acfed24e671745cd813970315d 100644
+--- a/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerCommonPacketListenerImpl.java
+@@ -344,24 +344,19 @@ public abstract class ServerCommonPacketListenerImpl implements ServerCommonPack
+         if (!this.connection.isConnected()) {
+             return;
+         }
+-        if (!this.cserver.isPrimaryThread()) {
+-            org.bukkit.craftbukkit.util.Waitable waitable = new org.bukkit.craftbukkit.util.Waitable() {
+-                @Override
+-                protected @Nullable Object evaluate() {
+-                    ServerCommonPacketListenerImpl.this.disconnect(details);
+-                    return null;
+-                }
+-            };
+-
+-            this.server.processQueue.add(waitable);
+-
+-            try {
+-                waitable.get();
+-            } catch (InterruptedException e) {
+-                Thread.currentThread().interrupt();
+-            } catch (java.util.concurrent.ExecutionException e) {
+-                throw new RuntimeException(e);
+-            }
++        // Folia start - region threading
++        boolean onMain;
++        if (this instanceof ServerGamePacketListenerImpl serverGamePacketListener) {
++            onMain = ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(serverGamePacketListener.player);
++        } else if (this instanceof ServerConfigurationPacketListenerImpl configurationPacketListener) {
++            net.minecraft.server.level.ServerPlayer player = configurationPacketListener.switchToMain;
++            onMain = player == null ? me.biquaternions.bird.threadedregions.RegionizedServer.isGlobalTickThread() : ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(player);
++        } else {
++            onMain = me.biquaternions.bird.threadedregions.RegionizedServer.isGlobalTickThread();
++        }
++        if (!onMain) {
++            this.connection.disconnectSafely(details); // it HAS to be delayed/async to avoid deadlock if we try to wait for another region
++            // Folia end - region threading
+             return;
+         }
+ 
+diff --git a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+index f99c2b69ed8022914a18fd286274a67354ea82a2..ad9cd38d7a2231f5cf82848cb695c3531a73f751 100644
+--- a/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerConfigurationPacketListenerImpl.java
+@@ -53,6 +53,7 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+     private @Nullable SynchronizeRegistriesTask synchronizeRegistriesTask;
+     private @Nullable PrepareSpawnTask prepareSpawnTask;
+     public io.papermc.paper.connection.PaperPlayerConfigurationConnection paperConnection; // Paper
++    public net.minecraft.server.level.ServerPlayer switchToMain; // Folia - region threading - rewrite login process
+ 
+     public ServerConfigurationPacketListenerImpl(final MinecraftServer server, final Connection connection, final CommonListenerCookie cookie) {
+         super(server, connection, cookie);
+@@ -196,13 +197,40 @@ public class ServerConfigurationPacketListenerImpl extends ServerCommonPacketLis
+                 return;
+             }
+ 
+-            Component loginError = org.bukkit.craftbukkit.event.CraftEventFactory.handleLoginResult(playerList.canPlayerLogin(this.connection.getRemoteAddress(), new NameAndId(this.gameProfile)), this.paperConnection, this.connection, this.gameProfile, this.server, false); // Paper - Login event logic
++            Component loginError = org.bukkit.craftbukkit.event.CraftEventFactory.handleLoginResult(playerList.canPlayerLogin(this.connection.getRemoteAddress(), new NameAndId(this.gameProfile), this.connection), this.paperConnection, this.connection, this.gameProfile, this.server, false); // Paper - Login event logic // Folia - region threading - add connection parameter
+             if (loginError != null) {
+                 this.disconnect(loginError);
+                 return;
+             }
+ 
+-            Objects.requireNonNull(this.prepareSpawnTask).spawnPlayer(this.connection, this.createCookie(this.clientInformation));
++            // Folia start - region threading
++            final Connection connection = this.connection;
++            final CommonListenerCookie commonListenerCookie = this.createCookie(this.clientInformation);
++            final net.minecraft.server.level.ServerPlayer serverPlayer = this.prepareSpawnTask.createPlayer(connection, commonListenerCookie);
++
++            this.switchToMain = serverPlayer;
++            // now the connection responsibility is transferred to the region
++            final net.minecraft.server.level.ServerLevel world = this.prepareSpawnTask.getSpawnWorld();
++            final net.minecraft.world.level.ChunkPos chunkPos = net.minecraft.world.level.ChunkPos.containing(net.minecraft.core.BlockPos.containing(this.prepareSpawnTask.getSpawnPosition()));
++            world.moonrise$getChunkTaskScheduler().scheduleTickingState(
++                    chunkPos.x(), chunkPos.z(), net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING, true,
++                    ca.spottedleaf.concurrentutil.util.Priority.HIGHER,
++                    (final net.minecraft.world.level.chunk.LevelChunk chunk) -> {
++                        world.moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(
++                                net.minecraft.server.level.TicketType.PLAYER_SPAWN, chunkPos,
++                                ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.ENTITY_TICKING_TICKET_LEVEL,
++                                null
++                        );
++                        me.biquaternions.bird.threadedregions.RegionizedServer.getInstance().taskQueue.queueTickTaskQueue(
++                                world, chunkPos.x(), chunkPos.z(), () -> {
++                                    net.minecraft.server.network.ServerConfigurationPacketListenerImpl.this.prepareSpawnTask.spawnPlayer(
++                                            this.connection, commonListenerCookie, serverPlayer
++                                    );
++                                }
++                        );
++                    }
++            );
++            // Folia end - region threading - rewrite login process
+         } catch (Exception e) {
+             LOGGER.error("Couldn't place player in world", e);
+             this.disconnect(DISCONNECT_REASON_INVALID_DATA);
+diff --git a/net/minecraft/server/network/ServerConnectionListener.java b/net/minecraft/server/network/ServerConnectionListener.java
+index e84e243f35b09691d03e9a9cf3de0c093b1d5cfb..a6c6f531ddd99ad8c21742966d09a1d9d89d41b0 100644
+--- a/net/minecraft/server/network/ServerConnectionListener.java
++++ b/net/minecraft/server/network/ServerConnectionListener.java
+@@ -138,12 +138,15 @@ public class ServerConnectionListener {
+                                     }
+                                     // Paper end - Add support for proxy protocol
+                                     // ServerConnectionListener.this.connections.add(connection); // Paper - prevent blocking on adding a new connection while the server is ticking
+-                                    ServerConnectionListener.this.pending.add(connection); // Paper - prevent blocking on adding a new connection while the server is ticking
++                                    //ServerConnectionListener.this.pending.add(connection); // Paper - prevent blocking on adding a new connection while the server is ticking // Folia - connection fixes - move down
+                                     connection.configurePacketHandler(pipeline);
+                                     connection.setListenerForServerboundHandshake(
+                                         new ServerHandshakePacketListenerImpl(ServerConnectionListener.this.server, connection)
+                                     );
+                                     io.papermc.paper.network.ChannelInitializeListenerHolder.callListeners(channel); // Paper - Add Channel initialization listeners
++                                    // Folia start - regionised threading
++                                    me.biquaternions.bird.threadedregions.RegionizedServer.getInstance().addConnection(connection);
++                                    // Folia end - regionised threading
+                                 }
+                             }
+                         )
+@@ -261,7 +264,7 @@ public class ServerConnectionListener {
+             // Spigot start
+             this.addPending(); // Paper - prevent blocking on adding a new connection while the server is ticking
+             // This prevents players from 'gaming' the server, and strategically relogging to increase their position in the tick order
+-            if (org.spigotmc.SpigotConfig.playerShuffle > 0 && MinecraftServer.currentTick % org.spigotmc.SpigotConfig.playerShuffle == 0) {
++            if (org.spigotmc.SpigotConfig.playerShuffle > 0 && 0 % org.spigotmc.SpigotConfig.playerShuffle == 0) { // Folia - region threading
+                 Collections.shuffle(this.connections);
+             }
+             // Spigot end
+diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+index 1b684f4ca4f5da2270134e046a54f5531d0da978..fd4445447cea1acda7779c90df86d1d6d184750c 100644
+--- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
++++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
+@@ -301,10 +301,10 @@ public class ServerGamePacketListenerImpl
+     private int knownMovePacketCount;
+     private boolean receivedMovementThisTick;
+     // CraftBukkit start - add fields
+-    private int lastTick = MinecraftServer.currentTick;
++    private long lastTick = Util.getMillis() / 50L; // Folia - region threading
+     private int allowedPlayerTicks = 1;
+-    private int lastDropTick = MinecraftServer.currentTick;
+-    private int lastBookTick = MinecraftServer.currentTick;
++    private long lastDropTick = Util.getMillis() / 50L; // Folia - region threading
++    private long lastBookTick = Util.getMillis() / 50L; // Folia - region threading
+     private int dropCount = 0;
+ 
+     private boolean hasMoved = false;
+@@ -322,7 +322,7 @@ public class ServerGamePacketListenerImpl
+     private int nextChatIndex;
+     private final MessageSignatureCache messageSignatureCache = MessageSignatureCache.createDefault();
+     private final FutureChain chatMessageChain;
+-    private boolean waitingForSwitchToConfig;
++    public volatile boolean waitingForSwitchToConfig; // Folia - rewrite login process - fix bad ordering of this field write + public
+     private boolean waitingForRespawn;
+     private int clientLoadedTimeoutTimer;
+     private static final int MAX_SIGN_LINE_LENGTH = Integer.getInteger("Paper.maxSignLength", 80); // Paper - Limit client sign length
+@@ -365,13 +365,19 @@ public class ServerGamePacketListenerImpl
+ 
+     @Override
+     public void tick() {
++        // Folia start - region threading
++        this.keepConnectionAlive();
++        if (this.player.wonGame) {
++            return;
++        }
++        // Folia end - region threading
+         if (this.ackBlockChangesUpTo > -1) {
+             this.send(new ClientboundBlockChangedAckPacket(this.ackBlockChangesUpTo));
+             this.ackBlockChangesUpTo = -1;
+         }
+ 
+         if (this.server.isPaused() || !this.tickPlayer()) {
+-            this.keepConnectionAlive();
++            //this.keepConnectionAlive(); // Folia - region threading - moved to beginning of method
+             this.chatSpamThrottler.tick();
+             this.commandSpamThrottler.tick();
+             this.dropSpamThrottler.tick();
+@@ -461,6 +467,19 @@ public class ServerGamePacketListenerImpl
+         this.lastGoodX = this.player.getX();
+         this.lastGoodY = this.player.getY();
+         this.lastGoodZ = this.player.getZ();
++        // Folia start - support vehicle teleportations
++        this.lastVehicle = this.player.getRootVehicle();
++        if (this.lastVehicle != this.player && this.lastVehicle.getControllingPassenger() == this.player) {
++            this.vehicleFirstGoodX = this.lastVehicle.getX();
++            this.vehicleFirstGoodY = this.lastVehicle.getY();
++            this.vehicleFirstGoodZ = this.lastVehicle.getZ();
++            this.vehicleLastGoodX = this.lastVehicle.getX();
++            this.vehicleLastGoodY = this.lastVehicle.getY();
++            this.vehicleLastGoodZ = this.lastVehicle.getZ();
++        } else {
++            this.lastVehicle = null;
++        }
++        // Folia end - support vehicle teleportations
+     }
+ 
+     @Override
+@@ -591,9 +610,10 @@ public class ServerGamePacketListenerImpl
+                 movedDist = Math.max(movedDist, (otherFieldX * otherFieldX + otherFieldY * otherFieldY + otherFieldZ * otherFieldZ) - 1);
+                 // Paper end - fix large move vectors killing the server
+ 
+-                this.allowedPlayerTicks += (System.currentTimeMillis() / 50) - this.lastTick;
++                int currTick = (int)(Util.getMillis() / 50); // Folia - region threading
++                this.allowedPlayerTicks += currTick - this.lastTick; // Folia - region threading
+                 this.allowedPlayerTicks = Math.max(this.allowedPlayerTicks, 1);
+-                this.lastTick = (int) (System.currentTimeMillis() / 50);
++                this.lastTick = (int) currTick; // Folia - region threading
+ 
+                 ++this.receivedMovePacketCount;
+                 int i = this.receivedMovePacketCount - this.knownMovePacketCount;
+@@ -678,7 +698,13 @@ public class ServerGamePacketListenerImpl
+ 
+                 vehicle.absSnapTo(targetX, targetY, targetZ, targetYRot, targetXRot);
+                 // CraftBukkit start - fire PlayerMoveEvent TODO: this should be removed.
+-                this.player.absSnapTo(targetX, targetY, targetZ, this.player.getYRot(), this.player.getXRot()); // Paper - TODO: This breaks alot of stuff
++                // Folia start - move to positionRider
++                // this correction is required on folia since we move the connection tick to the beginning of the server
++                // tick, which would make any desync here visible
++                // this will correctly update the passenger positions for all mounted entities
++                // this prevents desync and ensures that all passengers have the correct rider-adjusted position
++                vehicle.repositionAllPassengers(false);
++                // Folia end - move to positionRider
+                 org.bukkit.entity.Player player = this.getCraftPlayer();
+                 if (!this.hasMoved) {
+                     this.lastPosX = startX;
+@@ -708,7 +734,7 @@ public class ServerGamePacketListenerImpl
+ 
+                     // If the event is cancelled we move the player back to their old location.
+                     if (event.isCancelled()) {
+-                        this.internalTeleport(from);
++                        this.player.getBukkitEntity().teleportAsync(from, PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                         return;
+                     }
+ 
+@@ -716,7 +742,7 @@ public class ServerGamePacketListenerImpl
+                     // there to avoid any 'Moved wrongly' or 'Moved too quickly' errors.
+                     // We only do this if the Event was not cancelled.
+                     if (!oldTo.equals(event.getTo()) && !event.isCancelled()) {
+-                        this.player.getBukkitEntity().teleport(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN);
++                        this.player.getBukkitEntity().teleportAsync(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                         return;
+                     }
+ 
+@@ -890,7 +916,7 @@ public class ServerGamePacketListenerImpl
+             }
+ 
+             // This needs to be on main
+-            this.server.scheduleOnMain(() -> this.sendServerSuggestions(packet, command));
++            this.player.getBukkitEntity().taskScheduler.schedule((ServerPlayer player) -> this.sendServerSuggestions(packet, command), null, 1L); // Folia - region threading
+         } else if (!completions.isEmpty()) {
+             final com.mojang.brigadier.suggestion.SuggestionsBuilder builder0 = new com.mojang.brigadier.suggestion.SuggestionsBuilder(packet.getCommand(), command.getTotalLength());
+             final com.mojang.brigadier.suggestion.SuggestionsBuilder builder = builder0.createOffset(builder0.getInput().lastIndexOf(' ') + 1);
+@@ -1383,11 +1409,11 @@ public class ServerGamePacketListenerImpl
+         }
+         // Paper end - Book size limits
+         // CraftBukkit start
+-        if (this.lastBookTick + 20 > MinecraftServer.currentTick) {
++        if (this.lastBookTick + 20 > this.lastTick) { // Folia - region threading
+             this.disconnectAsync(Component.literal("Book edited too quickly!"), org.bukkit.event.player.PlayerKickEvent.Cause.ILLEGAL_ACTION); // Paper - kick event cause // Paper - add proper async disconnect
+             return;
+         }
+-        this.lastBookTick = MinecraftServer.currentTick;
++        this.lastBookTick = this.lastTick; // Folia - region threading
+         // CraftBukkit end
+         int slot = packet.slot();
+         if (Inventory.isHotbarSlot(slot) || slot == 40) {
+@@ -1398,7 +1424,13 @@ public class ServerGamePacketListenerImpl
+             Consumer<List<FilteredText>> handler = title.isPresent()
+                 ? filteredContents -> this.signBook(filteredContents.get(0), filteredContents.subList(1, filteredContents.size()), slot)
+                 : filteredContents -> this.updateBookContents(filteredContents, slot);
+-            this.filterTextPacket(contents).thenAcceptAsync(handler, this.server);
++            // Folia start - region threading
++            this.filterTextPacket(contents).thenAcceptAsync(handler, this.player::queuePacketTask).whenComplete((Object res, Throwable thr) -> {
++                if (thr != null) {
++                    LOGGER.error("Failed to handle book update packet", thr);
++                }
++            });
++            // Folia end - region threading
+         }
+     }
+ 
+@@ -1526,9 +1558,10 @@ public class ServerGamePacketListenerImpl
+                                     this.receivedMovePacketCount++;
+                                     int deltaPackets = this.receivedMovePacketCount - this.knownMovePacketCount;
+                                     // CraftBukkit start - handle custom speeds and skipped ticks
+-                                    this.allowedPlayerTicks += (System.currentTimeMillis() / 50) - this.lastTick;
++                                    int currTick = (int)(Util.getMillis() / 50); // Folia - region threading
++                                    this.allowedPlayerTicks += currTick - this.lastTick; // Folia - region threading
+                                     this.allowedPlayerTicks = Math.max(this.allowedPlayerTicks, 1);
+-                                    this.lastTick = (int) (System.currentTimeMillis() / 50);
++                                    this.lastTick = currTick; // Folia - region threading
+ 
+                                     if (deltaPackets > Math.max(this.allowedPlayerTicks, 5)) {
+                                     // CraftBukkit end
+@@ -1698,7 +1731,7 @@ public class ServerGamePacketListenerImpl
+ 
+                                         // If the event is cancelled we move the player back to their old location.
+                                         if (event.isCancelled()) {
+-                                            this.internalTeleport(from);
++                                            this.player.getBukkitEntity().teleportAsync(from, PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                                             return;
+                                         }
+ 
+@@ -1706,7 +1739,7 @@ public class ServerGamePacketListenerImpl
+                                         // there to avoid any 'Moved wrongly' or 'Moved too quickly' errors.
+                                         // We only do this if the Event was not cancelled.
+                                         if (!oldTo.equals(event.getTo()) && !event.isCancelled()) {
+-                                            this.player.getBukkitEntity().teleport(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN);
++                                            this.player.getBukkitEntity().teleportAsync(event.getTo(), PlayerTeleportEvent.TeleportCause.PLUGIN); // Folia - region threading
+                                             return;
+                                         }
+ 
+@@ -1995,9 +2028,9 @@ public class ServerGamePacketListenerImpl
+                     if (!this.player.isSpectator()) {
+                         // limit how quickly items can be dropped
+                         // If the ticks aren't the same then the count starts from 0 and we update the lastDropTick.
+-                        if (this.lastDropTick != MinecraftServer.currentTick) {
++                        if (this.lastDropTick != me.biquaternions.bird.threadedregions.RegionizedServer.getCurrentTick()) { // Folia - region threading
+                             this.dropCount = 0;
+-                            this.lastDropTick = MinecraftServer.currentTick;
++                            this.lastDropTick = me.biquaternions.bird.threadedregions.RegionizedServer.getCurrentTick(); // Folia - region threading
+                         } else {
+                             // Else we increment the drop count and check the amount.
+                             this.dropCount++;
+@@ -2028,7 +2061,7 @@ public class ServerGamePacketListenerImpl
+                 case ABORT_DESTROY_BLOCK:
+                 case STOP_DESTROY_BLOCK:
+                     // Paper start - Don't allow digging into unloaded chunks
+-                    if (this.player.level().getChunkIfLoadedImmediately(pos.getX() >> 4, pos.getZ() >> 4) == null || !this.player.isWithinBlockInteractionRange(pos, 1.0)) {
++                    if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.player.level(), pos.getX() >> 4, pos.getZ() >> 4, 8) || this.player.level().getChunkIfLoadedImmediately(pos.getX() >> 4, pos.getZ() >> 4) == null || !this.player.isWithinBlockInteractionRange(pos, 1.0)) { // Folia - region threading - don't destroy blocks not owned
+                         this.player.connection.ackBlockChangesUpTo(packet.getSequence());
+                         return;
+                     }
+@@ -2117,7 +2150,7 @@ public class ServerGamePacketListenerImpl
+                 }
+                 // Paper end - improve distance check
+                 BlockPos pos = blockHit.getBlockPos();
+-                if (this.player.isWithinBlockInteractionRange(pos, 1.0)) {
++                if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this.player.level(), pos.getX() >> 4, pos.getZ() >> 4, 8) &&  this.player.isWithinBlockInteractionRange(pos, 1.0)) { // Folia - do not allow players to interact with blocks outside the current region
+                     Vec3 distance = location.subtract(Vec3.atCenterOf(pos));
+                     double limit = 1.0000001;
+                     if (Math.abs(distance.x()) < 1.0000001 && Math.abs(distance.y()) < 1.0000001 && Math.abs(distance.z()) < 1.0000001) {
+@@ -2257,7 +2290,7 @@ public class ServerGamePacketListenerImpl
+             for (ServerLevel level : this.server.getAllLevels()) {
+                 Entity entity = packet.getEntity(level);
+                 if (entity != null) {
+-                    this.player.teleportTo(level, entity.getX(), entity.getY(), entity.getZ(), Set.of(), entity.getYRot(), entity.getXRot(), true, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.SPECTATE); // CraftBukkit
++                    io.papermc.paper.threadedregions.TeleportUtils.teleport(this.player, false, entity, null, null, Entity.TELEPORT_FLAG_LOAD_CHUNK, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.SPECTATE, null); // Folia - region threading
+                     return;
+                 }
+             }
+@@ -2277,7 +2310,7 @@ public class ServerGamePacketListenerImpl
+         LOGGER.info("{} lost connection: {}", this.player.getPlainTextName(), details.reason().getString());
+         // Paper start - Fix kick event leave message not being sent
+         final net.kyori.adventure.text.Component quitMessage = details.quitMessage().map(io.papermc.paper.adventure.PaperAdventure::asAdventure).orElse(null);
+-        this.removePlayerFromWorld(quitMessage);
++        if (!this.waitingForSwitchToConfig) this.removePlayerFromWorld(quitMessage); // Folia - region threading - don't double remove
+         // Paper end - Fix kick event leave message not being sent
+         super.onDisconnect(details);
+     }
+@@ -2287,6 +2320,8 @@ public class ServerGamePacketListenerImpl
+         this.removePlayerFromWorld(null);
+     }
+ 
++    public boolean hackSwitchingConfig; // Folia - rewrite login process
++
+     private void removePlayerFromWorld(net.kyori.adventure.text.@Nullable Component quitMessage) {
+         // Paper end - Fix kick event leave message not being sent
+         this.chatMessageChain.close();
+@@ -2300,6 +2335,8 @@ public class ServerGamePacketListenerImpl
+         this.player.disconnect();
+         // Paper start - Adventure
+         quitMessage = quitMessage == null ? this.server.getPlayerList().remove(this.player) : this.server.getPlayerList().remove(this.player, quitMessage); // Paper - pass in quitMessage to fix kick message not being used
++        if (!this.hackSwitchingConfig) this.disconnectPos = this.player.chunkPosition(); // Folia - region threading - note: only set after removing, since it can tick the player
++        if (!this.hackSwitchingConfig) this.player.level().moonrise$getChunkTaskScheduler().chunkHolderManager.addTicketAtLevel(DISCONNECT_TICKET, this.disconnectPos, ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager.MAX_TICKET_LEVEL, this.disconnectTicketId); // Folia - region threading - force chunk to be loaded so that the region is not lost
+         if ((quitMessage != null) && !quitMessage.equals(net.kyori.adventure.text.Component.empty())) {
+             this.server.getPlayerList().broadcastSystemMessage(PaperAdventure.asVanilla(quitMessage), false);
+             // Paper end - Adventure
+@@ -2539,7 +2576,7 @@ public class ServerGamePacketListenerImpl
+             this.player.resetLastActionTime();
+             // CraftBukkit start
+             if (sync) {
+-                this.server.execute(chatHandler);
++                this.player.getBukkitEntity().taskScheduler.schedule((ServerPlayer player) -> chatHandler.run(), null, 1L);
+             } else {
+                 chatHandler.run();
+             }
+@@ -2619,6 +2656,7 @@ public class ServerGamePacketListenerImpl
+         if (rawMessage.isEmpty()) {
+             LOGGER.warn("{} tried to send an empty message", this.player.getScoreboardName());
+         } else if (this.getCraftPlayer().isConversing()) {
++            if (true) throw new UnsupportedOperationException(); // Folia - region threading
+             final String conversationInput = rawMessage;
+             this.server.processQueue.add(() -> ServerGamePacketListenerImpl.this.getCraftPlayer().acceptConversationInput(conversationInput));
+         } else if (this.player.getChatVisibility() == ChatVisiblity.SYSTEM) { // Re-add "Command Only" flag check
+@@ -2826,8 +2864,25 @@ public class ServerGamePacketListenerImpl
+     // Spigot end
+ 
+     public void switchToConfig() {
+-        this.waitingForSwitchToConfig = true;
++        // Folia start - rewrite login process
++        ca.spottedleaf.moonrise.common.util.TickThread.ensureTickThread(this.player, "Cannot switch config off-main");
++        if (me.biquaternions.bird.threadedregions.RegionizedServer.isGlobalTickThread()) {
++            throw new IllegalStateException("Cannot switch config while on global tick thread");
++        }
++        // Folia end - rewrite login process
++        // Folia start - rewrite login process - fix bad ordering of this field write - move after removed from world
++        // the field write ordering is bad as it allows the client to send the response packet before the player is
++        // removed from the world
++        // Folia end - rewrite login process - fix bad ordering of this field write - move after removed from world
++        try { // Folia - rewrite login process - move connection ownership to global region
++            this.hackSwitchingConfig = true; // Folia - rewrite login process - avoid adding logout ticket here
+         this.removePlayerFromWorld();
++        } finally { // Folia start - rewrite login process - move connection ownership to global region
++            io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.player.level().getCurrentWorldData();
++            worldData.connections.remove(this.connection);
++            // once waitingForSwitchToConfig is set, the global tick thread will own the connection
++        } // Folia end - rewrite login process - move connection ownership to global region
++        this.waitingForSwitchToConfig = true; // Folia - rewrite login process - fix bad ordering of this field write - moved down
+         this.send(ClientboundStartConfigurationPacket.INSTANCE);
+         this.connection.setupOutboundProtocol(ConfigurationProtocols.CLIENTBOUND);
+     }
+@@ -2851,7 +2906,7 @@ public class ServerGamePacketListenerImpl
+             }
+             // Spigot end
+             this.player.resetLastActionTime();
+-            if (target != null && level.getWorldBorder().isWithinBounds(target.blockPosition())) {
++            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(target) && target != null && level.getWorldBorder().isWithinBounds(target.blockPosition())) { // Folia - region threading - do not allow interaction of entities outside the current region
+                 AABB targetBounds = target.getBoundingBox();
+                 ItemStack mainHandItem = this.player.getMainHandItem();
+                 if (this.player.isWithinAttackRange(mainHandItem, targetBounds, io.papermc.paper.configuration.GlobalConfiguration.get().misc.clientInteractionLeniencyDistance.or(3.0))) { // Paper - configurable lenience
+@@ -2894,7 +2949,7 @@ public class ServerGamePacketListenerImpl
+             // Spigot end
+             this.player.resetLastActionTime();
+             this.player.setShiftKeyDown(packet.usingSecondaryAction());
+-            if (target != null && level.getWorldBorder().isWithinBounds(target.blockPosition())) {
++            if (target != null && ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(target) && level.getWorldBorder().isWithinBounds(target.blockPosition())) { // Folia - region threading
+                 AABB targetBounds = target.getBoundingBox();
+                 if (this.player.isWithinEntityInteractionRange(targetBounds, io.papermc.paper.configuration.GlobalConfiguration.get().misc.clientInteractionLeniencyDistance.or(3.0))) { // Paper - configurable lenience value for interact range
+                     InteractionHand hand = packet.hand();
+@@ -2998,6 +3053,12 @@ public class ServerGamePacketListenerImpl
+         switch (action) {
+             case PERFORM_RESPAWN:
+                 if (this.player.wonGame) {
++                    // Folia start - region threading
++                    if (true) {
++                        this.player.exitEndCredits();
++                        return;
++                    }
++                    // Folia end - region threading
+                     this.player.wonGame = false;
+                     this.player = this.server.getPlayerList().respawn(this.player, true, Entity.RemovalReason.CHANGED_DIMENSION, RespawnReason.END_PORTAL); // CraftBukkit
+                     this.resetPosition();
+@@ -3008,6 +3069,17 @@ public class ServerGamePacketListenerImpl
+                         return;
+                     }
+ 
++                    // Folia start - region threading
++                    if (true) {
++                        this.player.respawn((ServerPlayer player) -> {
++                            if (this.server.isHardcore()) {
++                                this.player.setGameMode(GameType.SPECTATOR, org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.HARDCORE_DEATH, null); // Paper - Expand PlayerGameModeChangeEvent
++                                this.player.level().getGameRules().set(GameRules.SPECTATORS_GENERATE_CHUNKS, false, this.player.level()); // CraftBukkit - per-world
++                            }
++                        }, org.bukkit.event.player.PlayerRespawnEvent.RespawnReason.DEATH);
++                        return;
++                    }
++                    // Folia end - region threading
+                     this.player = this.server.getPlayerList().respawn(this.player, false, Entity.RemovalReason.KILLED, RespawnReason.DEATH); // CraftBukkit
+                     this.resetPosition();
+                     this.restartClientLoadTimerAfterRespawn();
+@@ -3560,7 +3632,14 @@ public class ServerGamePacketListenerImpl
+         }
+         List<String> lines = Stream.of(linesArray).map(ChatFormatting::stripFormatting).collect(Collectors.toList());
+         // Paper end - Limit client sign length
+-        this.filterTextPacket(lines).thenAcceptAsync(filteredLines -> this.updateSignText(packet, (List<FilteredText>)filteredLines), this.server);
++        // Folia start - region threading
++        this.filterTextPacket(lines).thenAcceptAsync(filteredLines -> this.updateSignText(packet, (List<FilteredText>)filteredLines), this.player::queuePacketTask)
++                .whenComplete((Object res, Throwable thr) -> {
++            if (thr != null) {
++                LOGGER.error("Failed to handle sign update packet", thr);
++            }
++        });
++        // Folia end - region threading
+     }
+ 
+     private void updateSignText(final ServerboundSignUpdatePacket packet, final List<FilteredText> lines) {
+@@ -3717,7 +3796,7 @@ public class ServerGamePacketListenerImpl
+         this.chatMessageChain
+             .append(
+                 () -> {
+-                    this.server.executeBlocking(() -> { // Paper - Broadcast chat session update sync
++                    me.biquaternions.bird.threadedregions.RegionizedServer.getInstance().blockOn(() -> { // Paper - Broadcast chat session update sync // Folia - region threading
+                     this.player.setChatSession(chatSession);
+                     this.server
+                         .getPlayerList()
+@@ -3818,19 +3897,7 @@ public class ServerGamePacketListenerImpl
+ 
+     @Override
+     public void disconnectAsync(final net.minecraft.network.DisconnectionDetails disconnectionInfo) {
+-        if (this.cserver.isPrimaryThread()) {
+-            this.disconnect(disconnectionInfo);
+-            return;
+-        }
+-
+-        this.connection.setReadOnly();
+-        this.server.scheduleOnMain(() -> {
+-            this.disconnect(disconnectionInfo);
+-            if (this.player.quitReason == null) {
+-                // cancelled
+-                this.connection.enableAutoRead();
+-            }
+-        });
++        this.disconnect(disconnectionInfo); // Folia - threaded regions
+     }
+ 
+     public final boolean isDisconnected() {

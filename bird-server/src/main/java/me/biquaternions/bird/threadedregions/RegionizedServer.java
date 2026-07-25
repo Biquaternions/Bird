@@ -41,7 +41,7 @@ public final class RegionizedServer {
 
     private final MultiThreadedQueue<Runnable> globalTickQueue = new MultiThreadedQueue<>();
 
-    // TODO: private final GlobalTickTickHandle tickHandle = new GlobalTickTickHandle(this);
+    private final GlobalTickTickHandle tickHandle = new GlobalTickTickHandle(this);
 
     public final PacketProcessor packetProcessor = new PacketProcessor(null);
 
@@ -82,6 +82,20 @@ public final class RegionizedServer {
      * @throws IllegalStateException If there is no current region.
      */
     public static long getCurrentTick() throws IllegalStateException {
+    }
+
+    public static boolean isGlobalTickThread() {
+        return INSTANCE.tickHandle == TickRegionScheduler.getCurrentTickingTask();
+    }
+
+    public static void ensureGlobalTickThread(final String reason) {
+        if (!isGlobalTickThread()) {
+            throw new IllegalStateException(reason);
+        }
+    }
+
+    public static TickRegionScheduler.WorldScheduleHandle getGlobalTickData() {
+        return INSTANCE.tickHandle;
     }
 
     private static final class GlobalTickTickHandle extends TickRegionScheduler.WorldScheduleHandle {

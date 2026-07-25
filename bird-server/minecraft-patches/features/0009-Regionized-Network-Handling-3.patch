@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Biquaternions <biquaternions@serlith.net>
+Date: Fri, 24 Jul 2026 23:47:11 -0500
+Subject: [PATCH] Regionized Network Handling 3
+
+
+diff --git a/net/minecraft/server/network/config/PrepareSpawnTask.java b/net/minecraft/server/network/config/PrepareSpawnTask.java
+index d91d7d438dd79c64827de7cdfbaeb8c8b0896a48..7606935b1ebc104fca0e3544882337ba5189f94b 100644
+--- a/net/minecraft/server/network/config/PrepareSpawnTask.java
++++ b/net/minecraft/server/network/config/PrepareSpawnTask.java
+@@ -132,14 +132,41 @@ public class PrepareSpawnTask implements ConfigurationTask {
+         };
+     }
+ 
+-    public ServerPlayer spawnPlayer(final Connection connection, final CommonListenerCookie cookie) {
++    public ServerPlayer spawnPlayer(final Connection connection, final CommonListenerCookie cookie, final ServerPlayer player) { // Folia - add ServerPlayer param
+         if (this.state instanceof PrepareSpawnTask.Ready ready) {
+-            return ready.spawn(connection, cookie);
++            return ready.spawn(connection, cookie, player); // Folia - add ServerPlayer param
+         } else {
+             throw new IllegalStateException("Player spawn was not ready");
+         }
+     }
+ 
++    // Folia start - region threading
++    public ServerLevel getSpawnWorld() {
++        if (this.state instanceof PrepareSpawnTask.Ready ready) {
++            return ready.getSpawnWorld();
++        } else {
++            throw new IllegalStateException("Player spawn was not ready");
++        }
++    }
++
++    public Vec3 getSpawnPosition() {
++        if (this.state instanceof PrepareSpawnTask.Ready ready) {
++            return ready.getSpawnPosition();
++        } else {
++            throw new IllegalStateException("Player spawn was not ready");
++        }
++    }
++
++    // copy of spawnPlayer but only invokes createPlayer
++    public ServerPlayer createPlayer(final Connection connection, final CommonListenerCookie cookie) {
++        if (this.state instanceof PrepareSpawnTask.Ready ready) {
++            return ready.createPlayer(connection, cookie);
++        } else {
++            throw new IllegalStateException("Player spawn was not ready");
++        }
++    }
++    // Folia end - region threading
++
+     public void keepAlive() {
+         if (this.state instanceof PrepareSpawnTask.Ready ready) {
+             ready.keepAlive();
+@@ -259,14 +286,25 @@ public class PrepareSpawnTask implements ConfigurationTask {
+             this.spawnPosition = spawnPosition;
+             this.spawnAngle = spawnAngle;
+         }
++        // Folia start - region threading
++        public ServerLevel getSpawnWorld() {
++            return this.spawnLevel;
++        }
++
++        public Vec3 getSpawnPosition() {
++            return this.spawnPosition;
++        }
++        // Folia end - region threading
+ 
+         public void keepAlive() {
+             this.spawnLevel.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, ChunkPos.containing(BlockPos.containing(this.spawnPosition)), 3);
+         }
+ 
+-        public ServerPlayer spawn(final Connection connection, final CommonListenerCookie cookie) {
+-            ChunkPos spawnChunk = ChunkPos.containing(BlockPos.containing(this.spawnPosition));
+-            this.spawnLevel.waitForEntities(spawnChunk, 3);
++        // Folia start - region threading - split out createPlayer and spawn
++        public ServerPlayer createPlayer(final Connection connection, final CommonListenerCookie cookie) {
++            //ChunkPos spawnChunk = ChunkPos.containing(BlockPos.containing(this.spawnPosition));
++            //this.spawnLevel.waitForEntities(spawnChunk, 3); // Not needed on Moonrise chunk system
++            // Folia end - region threading
+             // Paper start - configuration api - possibly use legacy saved server player instance
+             ServerPlayer player;
+             if (connection.savedPlayerForLegacyEvents != null) {
+@@ -280,6 +318,11 @@ public class PrepareSpawnTask implements ConfigurationTask {
+                 player = new ServerPlayer(PrepareSpawnTask.this.server, this.spawnLevel, cookie.gameProfile(), cookie.clientInformation());
+             }
+             // Paper end - configuration api - possibly use legacy saved server player instance
++            // Folia start - region threading - split out createPlayer and spawn
++            return player;
++        }
++        public ServerPlayer spawn(final Connection connection, final CommonListenerCookie cookie, final ServerPlayer player) {
++            // Folia end - region threading - split out createPlayer and spawn
+ 
+             try (ProblemReporter.ScopedCollector reporter = new ProblemReporter.ScopedCollector(player.problemPath(), PrepareSpawnTask.LOGGER)) {
+                 Optional<ValueInput> input = PrepareSpawnTask.this.server
