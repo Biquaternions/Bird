@@ -39,10 +39,6 @@ public class RegionizedWorldData {
     private final ReferenceList<LevelChunk> tickingChunks = new ReferenceList<>(EMPTY_CHUNK_ARRAY);
     private final ReferenceList<LevelChunk> chunks = new ReferenceList<>(EMPTY_CHUNK_ARRAY);
 
-    // entities
-    // this is copy on write to allow packet processing to iterate safely
-    private final CopyOnWriteArrayList<ServerPlayer> localPlayers = new CopyOnWriteArrayList<>();
-
     // Paper start - Optimize Hoppers
     public boolean skipPullModeEventFire = false;
     public boolean skipPushModeEventFire = false;
@@ -57,7 +53,7 @@ public class RegionizedWorldData {
     }
 
     public List<ServerPlayer> getLocalPlayers() {
-        return this.localPlayers;
+        return this.world.players();
     }
 
     // connections
@@ -113,7 +109,7 @@ public class RegionizedWorldData {
     }
 
     public int getPlayerCount() {
-        return this.localPlayers.size();
+        return this.world.players().size();
     }
 
     public int getChunkCount() {

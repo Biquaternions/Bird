@@ -530,7 +530,7 @@ index e84e243f35b09691d03e9a9cf3de0c093b1d5cfb..a6c6f531ddd99ad8c21742966d09a1d9
              }
              // Spigot end
 diff --git a/net/minecraft/server/network/ServerGamePacketListenerImpl.java b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
-index 1b684f4ca4f5da2270134e046a54f5531d0da978..fd4445447cea1acda7779c90df86d1d6d184750c 100644
+index 1b684f4ca4f5da2270134e046a54f5531d0da978..b4b77af5c6fcdc529c52c56207290d43a7ca5f84 100644
 --- a/net/minecraft/server/network/ServerGamePacketListenerImpl.java
 +++ b/net/minecraft/server/network/ServerGamePacketListenerImpl.java
 @@ -301,10 +301,10 @@ public class ServerGamePacketListenerImpl
@@ -747,7 +747,7 @@ index 1b684f4ca4f5da2270134e046a54f5531d0da978..fd4445447cea1acda7779c90df86d1d6
                  Entity entity = packet.getEntity(level);
                  if (entity != null) {
 -                    this.player.teleportTo(level, entity.getX(), entity.getY(), entity.getZ(), Set.of(), entity.getYRot(), entity.getXRot(), true, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.SPECTATE); // CraftBukkit
-+                    io.papermc.paper.threadedregions.TeleportUtils.teleport(this.player, false, entity, null, null, Entity.TELEPORT_FLAG_LOAD_CHUNK, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.SPECTATE, null); // Folia - region threading
++                    me.biquaternions.bird.threadedregions.TeleportUtils.teleport(this.player, false, entity, null, null, Entity.TELEPORT_FLAG_LOAD_CHUNK, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.SPECTATE, null); // Folia - region threading
                      return;
                  }
              }
@@ -814,7 +814,7 @@ index 1b684f4ca4f5da2270134e046a54f5531d0da978..fd4445447cea1acda7779c90df86d1d6
 +            this.hackSwitchingConfig = true; // Folia - rewrite login process - avoid adding logout ticket here
          this.removePlayerFromWorld();
 +        } finally { // Folia start - rewrite login process - move connection ownership to global region
-+            io.papermc.paper.threadedregions.RegionizedWorldData worldData = this.player.level().getCurrentWorldData();
++            me.biquaternions.bird.threadedregions.RegionizedWorldData worldData = this.player.level().bird$regionizedWorldData;
 +            worldData.connections.remove(this.connection);
 +            // once waitingForSwitchToConfig is set, the global tick thread will own the connection
 +        } // Folia end - rewrite login process - move connection ownership to global region
