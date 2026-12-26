@@ -60,8 +60,8 @@
          isTransitive = false // includes junit
      }
  
-+    implementation("net.serlith.ConfigAPI:ConfigAPI-core:1.2.7") // Bird - Config API
-+
++    implementation("de.bsommerfeld.jshepherd:core:4.1.1") // Bird - Config API
++    implementation("de.bsommerfeld.jshepherd:yaml:4.1.1") // Bird - Config API
      testImplementation("io.github.classgraph:classgraph:4.8.184") // For mob goal test
      testRuntimeOnly("org.junit.platform:junit-platform-launcher:6.0.3")
      testImplementation("org.junit.jupiter:junit-jupiter:6.0.3")

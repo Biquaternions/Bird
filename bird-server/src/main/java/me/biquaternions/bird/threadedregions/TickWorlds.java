@@ -2,14 +2,67 @@ package me.biquaternions.bird.threadedregions;
 
 import ca.spottedleaf.common.util.TimeUtil;
 import ca.spottedleaf.concurrentutil.executor.queue.PrioritisedTaskQueue;
+import ca.spottedleaf.concurrentutil.numa.OSNuma;
+import com.mojang.logging.LogUtils;
+import io.papermc.paper.configuration.GlobalConfiguration;
+import me.biquaternions.bird.configuration.BirdGlobalConfiguration;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import org.slf4j.Logger;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 public final class TickWorlds {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private static boolean initialised;
+    private static boolean started;
+    private static TickRegionScheduler scheduler;
+
+    public static TickRegionScheduler getScheduler() {
+        return scheduler;
+    }
+
+    private static int getTickThreads(final BirdGlobalConfiguration config) {
+        int tickThreads;
+        if (config.async.threads <= 0) {
+            tickThreads = OSNuma.getNativeInstance().getTotalCores() / 2;
+            if (tickThreads <= 4) {
+                tickThreads = 1;
+            } else {
+                tickThreads =  tickThreads / 4;
+            }
+        } else {
+            tickThreads = config.async.threads;
+        }
+
+        return tickThreads;
+    }
+
+    public static void init(final BirdGlobalConfiguration config) {
+        final int tickThreads = getTickThreads(config);
+        if (initialised) {
+            if (started) {
+                scheduler.setThreads(tickThreads);
+            }
+            return;
+        }
+        initialised = true;
+        scheduler = new TickRegionScheduler(config.async.scheduler, tickThreads);
+        LOGGER.info("Initialised {} Folia scheduler with initial {} target thread(s)", config.async.scheduler, tickThreads);
+    }
+
+    public static void start() {
+        if (started) {
+            throw new IllegalStateException("Already started");
+        }
+        started = true;
+        scheduler.setThreads(getTickThreads(BirdGlobalConfiguration.getInstance()));
+        scheduler.start();
+    }
 
     public static final class RegionStats {
 

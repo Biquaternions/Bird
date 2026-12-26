@@ -23,10 +23,10 @@ index 90fa64310ec08604420d755bbdf7dc5a0191680a..88b4f3f5352620c0114d576dde7c3485
          if (!this.haveTestsStarted()) {
              this.startTests(level);
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
-index 9a89cba44e833063fb6b915026d5ecac217091c8..f761e77d0b122af6fccdd11b98a0d47feeef1253 100644
+index 740fc41945e826aaf6911e622b2c81a03fe21ee2..08c2274a52742cbee774d619750b797cebc123ae 100644
 --- a/net/minecraft/server/MinecraftServer.java
 +++ b/net/minecraft/server/MinecraftServer.java
-@@ -1589,12 +1589,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1588,12 +1588,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          return false;
      }
  
@@ -42,7 +42,7 @@ index 9a89cba44e833063fb6b915026d5ecac217091c8..f761e77d0b122af6fccdd11b98a0d47f
              if (this.playerList.getPlayerCount() == 0 && !this.tickRateManager.isSprinting() && this.pluginsBlockingSleep.isEmpty()) { // Paper - API to allow/disallow tick sleeping
                  this.emptyTicks++;
              } else {
-@@ -1626,33 +1626,51 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1625,33 +1625,51 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              }
          }
  
@@ -103,7 +103,7 @@ index 9a89cba44e833063fb6b915026d5ecac217091c8..f761e77d0b122af6fccdd11b98a0d47f
                  if (level.paperConfig().chunks.autoSaveInterval.value() > 0) {
                      level.saveIncrementally(fullSave);
                  }
-@@ -1664,22 +1682,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1663,22 +1681,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          // Paper end - Incremental chunk and player saving
  
          ProfilerFiller profiler = Profiler.get();
@@ -130,7 +130,7 @@ index 9a89cba44e833063fb6b915026d5ecac217091c8..f761e77d0b122af6fccdd11b98a0d47f
      }
  
      protected void processPacketsAndTick(final boolean sprinting) {
-@@ -1688,7 +1697,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1687,7 +1696,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          this.tickFrame.start();
          // Paper - improve tick loop - moved into runAllTasksAtTickStart
          this.runAllTasksAtTickStart(); // Paper - improve tick loop
@@ -157,7 +157,7 @@ index 2183d51d6694aa4a8bb381c1baa98b1044c1faf7..69e05cb63698903c9f717c07e29f128e
              this.jsonRpcServer.tick();
          }
 diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
-index 02bd74f2ed7f34233e3543c8e70ae754adb8aa25..2e39c9ed67476e666f7a0c5b888f25ab25231f6e 100644
+index 9415a75893a81f3d312117377b03aa440479599b..9c70566ba00b2019ff87231392763831187271b6 100644
 --- a/net/minecraft/server/level/ServerLevel.java
 +++ b/net/minecraft/server/level/ServerLevel.java
 @@ -607,6 +607,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet

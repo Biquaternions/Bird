@@ -65,7 +65,9 @@ public final class RegionizedServer {
         // call init event _before_ scheduling anything
         new RegionizedServerInitEvent().callEvent();
 
-        // TODO: Schedule worlds to tick
+        this.tickHandle.setInitialStart(System.nanoTime() + TickRegionScheduler.TIME_BETWEEN_TICKS);
+        TickWorlds.getScheduler().scheduleRegion(this.tickHandle);
+        TickWorlds.start();
     }
 
     private boolean hasAnyGlobalChunkTasks() {

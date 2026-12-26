@@ -5,10 +5,10 @@ Subject: [PATCH] Regionize Tick Children
 
 
 diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
-index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac217091c8 100644
+index c537debb2b3f6fa14050d105b3a127ee0074face..740fc41945e826aaf6911e622b2c81a03fe21ee2 100644
 --- a/net/minecraft/server/MinecraftServer.java
 +++ b/net/minecraft/server/MinecraftServer.java
-@@ -1774,27 +1774,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1773,27 +1773,13 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
  
      public final io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList entitySchedulerTickList = new io.papermc.paper.threadedregions.EntityScheduler.EntitySchedulerTickList(); // Paper - optimise Folia entity scheduler
  
@@ -40,7 +40,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac
              profiler.push("clocks");
              // Paper start - per-world time
              if (io.papermc.paper.configuration.GlobalConfiguration.get().time.affectsAllWorlds) {
-@@ -1808,7 +1794,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1807,7 +1793,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              profiler.pop();
          }
  
@@ -49,7 +49,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac
              profiler.push("timeSync");
              this.forceGameTimeSynchronization();
              profiler.pop();
-@@ -1816,6 +1802,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1815,6 +1801,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
  
          // CraftBukkit start
          // Run tasks that are waiting on processing
@@ -57,7 +57,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac
          while (!this.processQueue.isEmpty()) {
              this.processQueue.remove().run();
          }
-@@ -1823,6 +1810,26 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1822,6 +1809,26 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
          profiler.push("levels");
          this.updateEffectiveRespawnData();
  
@@ -84,7 +84,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac
          this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
          for (ServerLevel level : this.getAllLevels()) {
              level.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
-@@ -1845,11 +1852,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1844,11 +1851,12 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
              level.explosionDensityCache.clear(); // Paper - Optimize explosions
          }
          this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
@@ -99,7 +99,7 @@ index 30287c6de1e2f21a899c758623a9014e889fd1f1..9a89cba44e833063fb6b915026d5ecac
          profiler.popPush("debugSubscribers");
          this.debugSubscribers.tick();
          if (this.tickRateManager.runsNormally()) {
-@@ -1859,12 +1867,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -1858,12 +1866,14 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
  
          profiler.popPush("server gui refresh");
  

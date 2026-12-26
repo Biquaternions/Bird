@@ -172,6 +172,15 @@ public class TickRegionScheduler {
         return tickThreadRunner.currentTickingTask;
     }
 
+    /**
+     * Schedules the given region
+     * @throws IllegalStateException If the region is already scheduled or is ticking
+     */
+    public void scheduleRegion(final WorldScheduleHandle region) {
+        region.scheduler = this;
+        this.scheduler.schedule(region);
+    }
+
     private void uncaughtException(final Thread thread, final Throwable throwable) {
         LOGGER.error("Uncaught exception in tick thread \"{}\"", thread.getName(), throwable);
 
