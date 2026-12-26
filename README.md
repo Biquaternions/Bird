@@ -9,8 +9,9 @@ Fish is a [Paper](https://github.com/PaperMC/Paper) fork designed for **the meme
 </div>
 
 > [!WARNING]
-> This project is highly experimental. \
-> Please don't use, I won't provide support.
+> This project has been moved to [Lumina](https://github.com/NebulaPowered/Lumina), the project will be taken
+> more seriously there, as it does seem to have legitimate uses beyond just playing around with asynchronous
+> world ticking.
 
 ## License
 All patches are licensed under the MIT license.
